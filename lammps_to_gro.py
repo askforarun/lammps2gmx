@@ -220,15 +220,40 @@ def parse_box_from_header(lines):
     )
 
 
-def normalize_blocks(sizes, names):
+def normalize_blocks(sizes, names, counts=None):
     # Normalize residue block definitions to tuples and validate consistent lengths.
     if isinstance(sizes, int):
         sizes = (sizes,)
     if isinstance(names, str):
         names = (names,)
+    if isinstance(counts, int):
+        counts = (counts,)
     if len(sizes) != len(names):
         raise ValueError("residue_block_sizes and residue_block_names must have same length")
-    return tuple(map(int, sizes)), tuple(map(str, names))
+    if counts is None:
+        raise ValueError("residue_block_counts is required and must have the same length as residue_block_sizes")
+    if len(sizes) != len(counts):
+        raise ValueError("residue_block_counts must have same length as residue_block_sizes")
+
+    sizes = tuple(map(int, sizes))
+    names = tuple(map(str, names))
+    counts = tuple(map(int, counts))
+
+    for i, count in enumerate(counts, 1):
+        if count <= 0:
+            raise ValueError(f"Residue count {i} is invalid: {count} (must be > 0)")
+
+    return sizes, names, counts
+
+
+def expand_residue_blocks(sizes, names, counts):
+    # Expand compact residue definitions, e.g. sizes=(21, 12), counts=(1, 2) -> (21, 12, 12).
+    expanded_sizes = []
+    expanded_names = []
+    for size, name, count in zip(sizes, names, counts):
+        expanded_sizes.extend([size] * count)
+        expanded_names.extend([name] * count)
+    return tuple(expanded_sizes), tuple(expanded_names)
 
 
 def build_residue_assignment(n_atoms, sizes, names, repeat=False):
@@ -241,6 +266,14 @@ def build_residue_assignment(n_atoms, sizes, names, repeat=False):
     aid, resnr, block_idx = 1, 1, 0
 
     if repeat:
+        pattern_atoms = sum(sizes)
+        if pattern_atoms <= 0:
+            raise ValueError("Repeat residue pattern must contain a positive number of atoms")
+        if n_atoms % pattern_atoms != 0:
+            raise ValueError(
+                "repeat=True requires a whole-number count of full residue patterns. "
+                f"Pattern size: {pattern_atoms} atoms; system size: {n_atoms} atoms."
+            )
         while aid <= n_atoms:
             size = sizes[block_idx % len(sizes)]
             name = names[block_idx % len(names)]
@@ -610,14 +643,20 @@ def validate_residue_assignment(n_atoms, sizes, names, repeat=False):
     total_atoms = sum(sizes)
     if total_atoms > n_atoms:
         raise ValueError(f"Residue assignment requires {total_atoms} atoms but only {n_atoms} atoms found")
+    if total_atoms <= 0:
+        raise ValueError("Residue sizes must sum to a positive number")
     if total_atoms < n_atoms and not repeat:
         raise ValueError(
             "Residue assignment covers only "
             f"{total_atoms} atoms but {n_atoms} atoms found. "
             "Residue sizes must sum to exactly n_atoms, or use --repeat to extend pattern"
         )
-    if total_atoms <= 0:
-        raise ValueError("Residue sizes must sum to a positive number")
+    if repeat and total_atoms < n_atoms and n_atoms % total_atoms != 0:
+        raise ValueError(
+            "Repeat residue assignment requires a full number of residue patterns. "
+            f"Pattern size: {total_atoms} atoms; system size: {n_atoms} atoms. "
+            "Adjust residue sizes/counts or disable --repeat."
+        )
     
     # Check for invalid sizes
     for i, size in enumerate(sizes):
@@ -845,8 +884,10 @@ def build_gromacs_itps_and_gro_from_lammps(
     defaults=(1, 2, "yes", 0.5, 0.8333),  # comb-rule 2 = arithmetic mixing (matches LAMMPS mix arithmetic)
     # Residue layout: residue_block_sizes and residue_block_names are required.
     # Each defines a block of atoms (e.g. sizes=(73, 31), names=("PVA", "GLU")).
+    # residue_block_counts is required and compactly repeats each definition before assignment.
     residue_block_sizes=None,
     residue_block_names=None,
+    residue_block_counts=None,
     # Function types for bonded interactions (GROMACS funct column)
     bond_funct=1,      # 1=harmonic, 2=G96, 3=Morse, etc.
     angle_funct=1,     # 1=harmonic, 5=Urey-Bradley, etc.
@@ -1009,15 +1050,32 @@ def build_gromacs_itps_and_gro_from_lammps(
     logger.info(f"Found {n_atoms} atoms, total charge: {qtot:.6e}")
 
     # -------------------- Residue assignment --------------------
-    if residue_block_sizes is None or residue_block_names is None:
-        raise ValueError("residue_block_sizes and residue_block_names are required")
+    if residue_block_sizes is None or residue_block_names is None or residue_block_counts is None:
+        raise ValueError(
+            "residue_block_sizes, residue_block_names, and residue_block_counts are required"
+        )
 
-    sizes, names = normalize_blocks(residue_block_sizes, residue_block_names)
-    
+    sizes, names, counts = normalize_blocks(
+        residue_block_sizes,
+        residue_block_names,
+        residue_block_counts,
+    )
+    expanded_sizes, expanded_names = expand_residue_blocks(sizes, names, counts)
+
     # Validate residue assignment
-    validate_residue_assignment(n_atoms, sizes, names, repeat=repeat_residue_blocks)
-    
-    res_assign = build_residue_assignment(n_atoms, sizes, names, repeat=repeat_residue_blocks)
+    validate_residue_assignment(
+        n_atoms,
+        expanded_sizes,
+        expanded_names,
+        repeat=repeat_residue_blocks,
+    )
+
+    res_assign = build_residue_assignment(
+        n_atoms,
+        expanded_sizes,
+        expanded_names,
+        repeat=repeat_residue_blocks,
+    )
 
     # -------------------- Parse coefficients --------------------
     # Pair coeffs: type -> (sigma_nm, epsilon_kJ)
@@ -1307,11 +1365,11 @@ def parse_args(argv=None):
 Examples:
   # Direct script usage
   %(prog)s --infile data.aftercrosslink_coeff --molecule PVA_GLU_NETWORK --system wetting \\
-           --residue-sizes 73 73 31 --residue-names PVA PVA GLU --pairs-method bfs
+           --residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names PVA PVA GLU --pairs-method bfs
 
   # Subcommand-style (if wired into a parent CLI)
   lammps-to-gro --infile data.aftercrosslink_coeff --molecule PVA_GLU_NETWORK --system wetting \\
-                --residue-sizes 73 73 31 --residue-names PVA PVA GLU --pairs-method bfs
+                --residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names PVA PVA GLU --pairs-method bfs
         """
     )
 
@@ -1360,20 +1418,27 @@ Examples:
         type=int,
         nargs="+",
         required=True,
-        help="Atoms per residue type (e.g., 146 31)"
+        help="Atoms per residue block definition (e.g., 21 12 9)"
     )
     parser.add_argument(
         "--residue-names",
         type=str,
         nargs="+",
         required=True,
-        help="Residue names for each type (e.g., PVA GLU)"
+        help="Residue names for each block definition (e.g., ASP BEN ETH)"
+    )
+    parser.add_argument(
+        "--residue-counts",
+        type=int,
+        nargs="+",
+        required=True,
+        help="Repeat count for each residue size/name entry (e.g., 1 2 5)"
     )
     parser.add_argument(
         "--repeat",
         "-R",
         action="store_true",
-        help="Repeat the residue block pattern until all atoms are assigned"
+        help="Repeat the full residue block pattern until all atoms are assigned (requires an exact multiple)"
     )
 
     # Function types for bonded interactions
@@ -1461,6 +1526,7 @@ def main(argv=None):
     # Handle residue blocks
     residue_sizes = tuple(args.residue_sizes) if args.residue_sizes else None
     residue_names = tuple(args.residue_names) if args.residue_names else None
+    residue_counts = tuple(args.residue_counts) if args.residue_counts else None
     nonbonded_presets = {
         "amber": (2, 0.5, 0.8333),
         "opls": (2, 0.5, 0.5),
@@ -1480,6 +1546,7 @@ def main(argv=None):
             defaults=(1, comb_rule_value, "yes", fudge_lj, fudge_qq),
             residue_block_sizes=residue_sizes,
             residue_block_names=residue_names,
+            residue_block_counts=residue_counts,
             repeat_residue_blocks=args.repeat,
             bond_funct=args.bond_funct,
             angle_funct=args.angle_funct,

@@ -17,11 +17,12 @@ git clone https://github.com/askforarun/lammps_to_gro.git
 cd lammps_to_gro
 
 # Convert LAMMPS data to GROMACS format
-# (Example: 90 = 10 ethanol molecules × 9 atoms each)
+# (Example: 10 ethanol residues × 9 atoms each)
 python lammps_to_gro.py \
   --infile your_data.lammps \
-  --residue-sizes 90 \
-  --residue-names MOL
+  --residue-sizes 9 \
+  --residue-counts 10 \
+  --residue-names ETH
 
 # Run simulation in GROMACS
 gmx grompp -f md.mdp -c system.gro -p topol.top -o md.tpr
@@ -200,17 +201,21 @@ python lammps_to_gro.py --help
 ### Residue Assignment (Required)
 | Option | Description | Example |
 |--------|-------------|---------|
-| `--residue-sizes` | Atoms per residue block | `73 73 31` |
+| `--residue-sizes` | Number of atoms in each residue | `73 73 31` |
 | `--residue-names` | Residue names for blocks | `RES1 RES2 RES3` |
-| `--repeat` | Repeat residue block pattern until all atoms are assigned | Flag (no value) |
+| `--residue-counts` | Repeat count for each size/name block | `1 2 5` |
+| `--repeat` | Repeat the full residue block pattern; requires an exact multiple of the pattern size | Flag (no value) |
 
 **Residue Assignment Modes**
-- **Non-repeat mode (default)**: Residue blocks are consumed once; `sizes` must sum to exactly `n_atoms`
-- **Repeat mode (`--repeat`)**: Pattern repeats until all atoms are assigned; useful for periodic systems
+- **Non-repeat mode (default)**: Expanded residue blocks are consumed once; `sum(size_i * count_i)` must equal `n_atoms`
+- **Repeat mode (`--repeat`)**: Pattern repeats only in full cycles; `n_atoms` must be an exact multiple of the full pattern size
+
+Each value in `--residue-sizes` is the atom count for one residue instance. It is not the total atom count across all residues of that type.
 
 **Examples**
-- `--residue-sizes 73 73 31 --residue-names ASP BEN ETH` → Atoms 1-73 → ASP, 74-146 → BEN, 147-177 → ETH (non-repeat)
-- `--residue-sizes 50 --residue-names MON --repeat` → Pattern (50 atoms per MON residue) repeats for all atoms
+- `--residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names ASP BEN ETH` → Atoms 1-73 → ASP, 74-146 → BEN, 147-177 → ETH (non-repeat)
+- `--residue-sizes 21 12 9 --residue-counts 1 2 5 --residue-names ASP BEN ETH` → 1 ASP residue, 2 BEN residues, 5 ETH residues (non-repeat)
+- `--residue-sizes 50 --residue-counts 1 --residue-names MON --repeat` → Pattern (50 atoms per MON residue) repeats for all atoms when `n_atoms` is a multiple of 50
 
 ### What It Generates
 - `sorted_<input>` — sorted copy of LAMMPS data file (always generated)
@@ -255,9 +260,10 @@ pip install networkx
 
 2) **Data Parsing** — parse masses (type ID → mass), atoms (ID, mol ID, type, charge, coordinates), and all bonded interactions; convert units (Å→nm, kcal/mol→kJ/mol); validate total charge neutrality; scale force constants appropriately. Atom IDs are validated as contiguous and 1-based (`1..N`) before topology generation. Generate atom names using just the element symbol (e.g., `C`, `H`, `O`, `N`, `CL`). If element/type mapping is missing, atom naming falls back to the first character of the residue name, or `X` if unavailable. This simple format always fits within the GRO 5-character limit and works for systems of any size. GROMACS uses atom indices internally, so duplicate atom names are handled correctly.
 
-3) **Residue Assignment** — assign atoms to residues using block-based patterns from required `--residue-sizes` and `--residue-names`; generate residue numbers and local atom indices; validate residue sizes/names arrays match in length; ensure total residue atoms equals system atoms (non-repeat mode) or pattern can repeat (repeat mode).  
-   *Example*: `--residue-sizes 73 73 31 --residue-names ASP BEN ETH` → Atoms 1-73 → ASP, 74-146 → BEN, 147-177 → ETH (non-repeat).  
-   *Example with repeat*: `--residue-sizes 50 --residue-names MON --repeat` → Pattern (50 atoms per MON residue) repeats for all atoms.  
+3) **Residue Assignment** — assign atoms to residues using block-based patterns from required `--residue-sizes`, `--residue-counts`, and `--residue-names`; generate residue numbers and local atom indices; validate residue sizes/names/counts arrays match in length; ensure total residue atoms equals system atoms (non-repeat mode) or that repeat mode uses a whole number of full pattern cycles. Each `residue-size` value is the number of atoms in one residue, not a combined total for all residues of that name.  
+   *Example*: `--residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names ASP BEN ETH` → Atoms 1-73 → ASP, 74-146 → BEN, 147-177 → ETH (non-repeat).  
+   *Example with counts*: `--residue-sizes 21 12 9 --residue-counts 1 2 5 --residue-names ASP BEN ETH` → 1 ASP residue, 2 BEN residues, 5 ETH residues.  
+   *Example with repeat*: `--residue-sizes 50 --residue-counts 1 --residue-names MON --repeat` → Pattern (50 atoms per MON residue) repeats for all atoms when the system size is a multiple of 50.  
 
 4) **Force Field Conversion** — convert LAMMPS coefficients to GROMACS format; map atom types to GROMACS atomtype names; validate all atoms reference defined atom types; detect orphaned coefficient sections; warn about unused atom type definitions.
 
@@ -285,19 +291,21 @@ python lammps_to_gro.py \
   --infile multi_ethanol_data.lammps \
   --molecule ETHANOL \
   --system POLYMER \
-  --residue-sizes 90 \
+  --residue-sizes 9 \
+  --residue-counts 10 \
   --residue-names ETH
 ```
 
 ### Second Example
-Mixed system: 1 aspirin (21 atoms), 2 benzene (24 atoms), 5 ethanol (45 atoms).
+Mixed system: 1 aspirin (21 atoms), 2 benzene residues (12 atoms each), 5 ethanol residues (9 atoms each).
 
 ```bash
 python lammps_to_gro.py \
   --infile mixed_data.lammps \
   --molecule MIXED \
   --system SIMULATION \
-  --residue-sizes 21 24 45 \
+  --residue-sizes 21 12 9 \
+  --residue-counts 1 2 5 \
   --residue-names ASP BEN ETH
 ```
 
@@ -308,6 +316,7 @@ python lammps_to_gro.py \
   --molecule COMPLEX \
   --system SIMULATION \
   --residue-sizes 21 12 9 \
+  --residue-counts 1 1 1 \
   --residue-names ASP BEN ETH \
   --repeat
 ```
@@ -327,7 +336,8 @@ Additional CLI examples:
 # minimal conversion (multi_ethanol_data.lammps)
 python lammps_to_gro.py \
   --infile multi_ethanol_data.lammps \
-  --residue-sizes 90 \
+  --residue-sizes 9 \
+  --residue-counts 10 \
   --residue-names ETH
 
 # custom output filenames (mixed_data.lammps)
@@ -337,13 +347,15 @@ python lammps_to_gro.py \
   --forcefield-out ff.itp \
   --topol-out system.top \
   --molecule MIXED \
-  --residue-sizes 21 24 45 \
+  --residue-sizes 21 12 9 \
+  --residue-counts 1 2 5 \
   --residue-names ASP BEN ETH
 
 # single residue type system (multi_ethanol_data.lammps)
 python lammps_to_gro.py \
   --infile multi_ethanol_data.lammps \
-  --residue-sizes 90 \
+  --residue-sizes 9 \
+  --residue-counts 10 \
   --residue-names ETH
 
 # with explicit GROMACS function types (all defaults shown)
@@ -351,7 +363,8 @@ python lammps_to_gro.py \
   --infile multi_ethanol_data.lammps \
   --molecule ETHANOL \
   --system POLYMER \
-  --residue-sizes 90 \
+  --residue-sizes 9 \
+  --residue-counts 10 \
   --residue-names ETH \
   --bond-funct 1 \
   --angle-funct 1 \
@@ -365,6 +378,7 @@ python lammps_to_gro.py \
   --molecule benzene \
   --system benzene_system \
   --residue-sizes 12 \
+  --residue-counts 1 \
   --residue-names BEN \
   --comb-rule opls \
   --dihedral-funct 3 \
@@ -373,13 +387,15 @@ python lammps_to_gro.py \
 # multiple identical residue blocks (mixed_data.lammps)
 python lammps_to_gro.py \
   --infile mixed_data.lammps \
-  --residue-sizes 21 24 45 \
+  --residue-sizes 21 12 9 \
+  --residue-counts 1 2 5 \
   --residue-names ASP BEN ETH
 
 # periodic polymer with repeat pattern (mixed_abc_data_replicate.lammps)
 python lammps_to_gro.py \
   --infile mixed_abc_data_replicate.lammps \
   --residue-sizes 21 12 9 \
+  --residue-counts 1 1 1 \
   --residue-names ASP BEN ETH \
   --repeat \
   --molecule COMPLEX
@@ -388,6 +404,7 @@ python lammps_to_gro.py \
 python lammps_to_gro.py \
   --infile mixed_abc_data_replicate.lammps \
   --residue-sizes 21 12 9 \
+  --residue-counts 1 1 1 \
   --residue-names ASP BEN ETH \
   --repeat \
   --system COMPLEX
@@ -397,14 +414,16 @@ python lammps_to_gro.py \
   --infile /Users/arunsrikanthsridhar/Downloads/lammps_to_gro/mixed_data.lammps \
   --molecule MIXED \
   --system SIMULATION \
-  --residue-sizes 21 24 45 \
+  --residue-sizes 21 12 9 \
+  --residue-counts 1 2 5 \
   --residue-names ASP BEN ETH \
   --gro-out /home/user/gromacs/coords.gro
 
 # quiet mode (multi_ethanol_data.lammps)
 python lammps_to_gro.py \
   --infile multi_ethanol_data.lammps \
-  --residue-sizes 90 \
+  --residue-sizes 9 \
+  --residue-counts 10 \
   --residue-names ETH \
   --quiet
 ```
@@ -418,7 +437,8 @@ build_gromacs_itps_and_gro_from_lammps(
     infile="multi_ethanol_data.lammps",
     molecule_name="ETHANOL",
     system_name="POLYMER",
-    residue_block_sizes=(90,),
+    residue_block_sizes=(9,),
+    residue_block_counts=(10,),
     residue_block_names=("ETH",),
 )
 ```
@@ -432,6 +452,7 @@ build_gromacs_itps_and_gro_from_lammps(
     molecule_name="COMPLEX",
     system_name="SIMULATION",
     residue_block_sizes=(21, 12, 9),
+    residue_block_counts=(1, 1, 1),
     residue_block_names=("ASP", "BEN", "ETH"),
     repeat_residue_blocks=True,
 )
@@ -443,7 +464,8 @@ build_gromacs_itps_and_gro_from_lammps(
     infile="mixed_data.lammps",
     molecule_name="MIXED",
     system_name="SIMULATION",
-    residue_block_sizes=(21, 24, 45),
+    residue_block_sizes=(21, 12, 9),
+    residue_block_counts=(1, 2, 5),
     residue_block_names=("ASP", "BEN", "ETH"),
     gro_outfile="/path/to/output/coordinates.gro",
     forcefield_outfile="/path/to/output/forcefield.itp",
@@ -456,7 +478,8 @@ build_gromacs_itps_and_gro_from_lammps(
     infile="mixed_data.lammps",
     molecule_name="MIXED",
     system_name="SIMULATION",
-    residue_block_sizes=(21, 24, 45),
+    residue_block_sizes=(21, 12, 9),
+    residue_block_counts=(1, 2, 5),
     residue_block_names=("ASP", "BEN", "ETH"),
     bond_funct=2,
     angle_funct=2,
@@ -473,13 +496,16 @@ systems = [
 
 for data_file, mol_name, sys_name in systems:
     if data_file == "multi_ethanol_data.lammps":
-        residue_sizes = (90,)
+        residue_sizes = (9,)
+        residue_counts = (10,)
         residue_names = ("ETH",)
     elif data_file == "mixed_data.lammps":
-        residue_sizes = (21, 24, 45)
+        residue_sizes = (21, 12, 9)
+        residue_counts = (1, 2, 5)
         residue_names = ("ASP", "BEN", "ETH")
     else:  # mixed_abc_data_replicate.lammps
         residue_sizes = (21, 12, 9)
+        residue_counts = (1, 1, 1)
         residue_names = ("ASP", "BEN", "ETH")
     
     build_gromacs_itps_and_gro_from_lammps(
@@ -487,6 +513,7 @@ for data_file, mol_name, sys_name in systems:
         molecule_name=mol_name,
         system_name=sys_name,
         residue_block_sizes=residue_sizes,
+        residue_block_counts=residue_counts,
         residue_block_names=residue_names,
     )
     print(f"Converted {data_file} to GROMACS format")
@@ -503,6 +530,7 @@ for data_file, mol_name, sys_name in polymers:
         molecule_name=mol_name,
         system_name=sys_name,
         residue_block_sizes=(21, 12, 9),
+        residue_block_counts=(1, 1, 1),
         residue_block_names=("ASP", "BEN", "ETH"),
         repeat_residue_blocks=True,
     )
@@ -525,7 +553,8 @@ python lammps_to_gro.py \
   --infile multi_ethanol_data.lammps \
   --molecule ETHANOL \
   --system POLYMER \
-  --residue-sizes 90 \
+  --residue-sizes 9 \
+  --residue-counts 10 \
   --residue-names ETH
 
 # LAMMPS single-point energy (input: example_lammps_input.lmp)
@@ -563,6 +592,7 @@ python lammps_to_gro.py \
   --molecule benzene \
   --system benzene_system \
   --residue-sizes 12 \
+  --residue-counts 1 \
   --residue-names BEN \
   --comb-rule opls \
   --dihedral-funct 3 \
@@ -608,7 +638,7 @@ Where K1-K4 are the LAMMPS OPLS coefficients (converted to kJ/mol).
 **Missing required sections** — add any absent `Masses`/`Atoms`/`Bonds`/`Angles`/`Dihedrals` and all `* Coeffs`.  
 **Missing coefficient coverage** — provide coeffs for every type referenced.  
 **Atom ID validation error** — ensure `Atoms` IDs are contiguous and 1-based (`1..N`) with no gaps.  
-**Residue assignment mismatch** — sizes must sum to atom count (non-repeat) or be positive (repeat); names length must match sizes.  
+**Residue assignment mismatch** — sizes, counts, and names must have matching lengths; expanded sizes must match the atom count in non-repeat mode; repeat mode requires a whole number of full pattern cycles.  
 **CLI argument errors** — re-run with `--help`.  
 **File not found** — verify `--infile` path.
 
@@ -648,7 +678,9 @@ We welcome contributions! Here's how you can help:
 git clone https://github.com/askforarun/lammps_to_gro.git
 cd lammps_to_gro
 # Test with example files
-python lammps_to_gro.py --infile multi_ethanol_data.lammps --residue-sizes 90 --residue-names ETH
+python lammps_to_gro.py --infile multi_ethanol_data.lammps --residue-sizes 9 --residue-counts 10 --residue-names ETH
+# Run regression tests
+python3 -m unittest discover -s tests -v
 ```
 
 ---
