@@ -144,14 +144,14 @@ improper_style  cvff        # CVFF impropers
 
 ### LAMMPS to GROMACS Mapping
 Suggested reading: https://manual.gromacs.org/documentation/current/reference-manual/topologies/topology-file-formats.html
-| LAMMPS Style | GROMACS Function | Description |
-|--------------|------------------|-------------|
-| `pair_style lj/cut/coul/cut` | `nb-func 1` | Lennard-Jones + Coulomb cutoff |
-| `bond_style harmonic` | `bond-funct 1` | Harmonic bonds: E = k(r - r₀)² |
-| `angle_style harmonic` | `angle-funct 1` | Harmonic angles: E = k(θ - θ₀)² |
-| `dihedral_style fourier` | `dihedral-funct 1` | Fourier dihedrals |
-| `dihedral_style opls` | `dihedral-funct 3` | OPLS dihedrals converted to Ryckaert-Bellemans form |
-| `improper_style cvff` | `improper-funct 4` | CVFF impropers mapped to periodic improper form (`phi_s`, `k`, `n`) |
+| LAMMPS Style | GROMACS Function | Description | Default |
+|--------------|------------------|-------------|---------|
+| `pair_style lj/cut/coul/cut` | `nb-func 1` | Lennard-Jones + Coulomb cutoff | Yes |
+| `bond_style harmonic` | `bond-funct 1` | Harmonic bonds: E = k(r - r₀)² | Yes |
+| `angle_style harmonic` | `angle-funct 1` | Harmonic angles: E = k(θ - θ₀)² | Yes |
+| `dihedral_style fourier` | `dihedral-funct 1` | Fourier dihedrals | Yes |
+| `dihedral_style opls` | `dihedral-funct 3` | OPLS dihedrals converted to Ryckaert-Bellemans form | No |
+| `improper_style cvff` | `improper-funct 4` | CVFF impropers mapped to periodic improper form (`phi_s`, `k`, `n`) | Yes |
 
 
 ### Combination Rules & 1-4 Scaling
