@@ -41,10 +41,28 @@ MASS_TO_ELEMENT = [
 
 def detect_element_from_mass(mass):
     """Detect element symbol from atomic mass."""
-    for low, high, element in MASS_TO_ELEMENT:
-        if low <= mass <= high:
-            return element
-    raise ValueError(f"Cannot detect element from mass {mass}. Add entry to MASS_TO_ELEMENT.")
+    matches = [
+        element
+        for low, high, element in MASS_TO_ELEMENT
+        if low <= mass <= high
+    ]
+
+    if len(matches) == 1:
+        return matches[0]
+
+    if not matches:
+        raise ValueError(
+            f"Cannot infer an element from mass {mass}. No entries in MASS_TO_ELEMENT match this mass. "
+            "Provide explicit type_name_map and element_map to "
+            "build_gromacs_itps_and_gro_from_lammps() instead of relying on mass inference, "
+            "or add a MASS_TO_ELEMENT entry."
+        )
+
+    raise ValueError(
+        f"Ambiguous element inference for mass {mass}. Matching elements: {', '.join(matches)}. "
+        "Provide explicit type_name_map and element_map to "
+        "build_gromacs_itps_and_gro_from_lammps() instead of relying on mass inference."
+    )
 
 
 def auto_generate_type_maps(masses):
@@ -58,7 +76,12 @@ def auto_generate_type_maps(masses):
     
     for tid in sorted(masses.keys()):
         mass = masses[tid]
-        element = detect_element_from_mass(mass)
+        try:
+            element = detect_element_from_mass(mass)
+        except ValueError as exc:
+            raise ValueError(
+                f"Unable to infer element for atom type {tid} with mass {mass}. {exc}"
+            ) from exc
         
         # Count occurrences of each element to create unique names
         if element not in element_counts:
@@ -139,6 +162,35 @@ def generate_atom_name(resname, local_index, atom_type, type_name_map, element_m
         element = resname[0] if resname else "X"
     
     return element
+
+
+def make_unique_atom_name(base_name, serial, width=5):
+    """Build an atom name that stays within the GRO width limit."""
+    base = "".join(ch for ch in str(base_name) if ch.isalnum() or ch == "_") or "X"
+    suffix = str(serial)
+
+    if len(suffix) >= width:
+        return suffix[-width:]
+
+    return f"{base[:width - len(suffix)]}{suffix}"
+
+
+def build_residue_local_atom_names(atoms, res_assign, type_name_map, element_map):
+    """Assign unique atom names within each residue using element-based prefixes."""
+    atom_names = {}
+    residue_name_counts = {}
+
+    for aid, molid, atype, q, x, y, z in atoms:
+        resnr, resname, local = res_assign[aid]
+        residue_key = (resnr, resname)
+        base_name = generate_atom_name(resname, local, atype, type_name_map, element_map)
+
+        per_residue = residue_name_counts.setdefault(residue_key, {})
+        per_residue[base_name] = per_residue.get(base_name, 0) + 1
+
+        atom_names[aid] = make_unique_atom_name(base_name, per_residue[base_name])
+
+    return atom_names
 
 
 def format_gro_name(name, width=5, keep_tail=False):
@@ -1077,6 +1129,13 @@ def build_gromacs_itps_and_gro_from_lammps(
         repeat=repeat_residue_blocks,
     )
 
+    output_atom_names = build_residue_local_atom_names(
+        atoms,
+        res_assign,
+        type_name_map,
+        element_map,
+    )
+
     # -------------------- Parse coefficients --------------------
     # Pair coeffs: type -> (sigma_nm, epsilon_kJ)
     paircoeff = {}
@@ -1247,7 +1306,7 @@ def build_gromacs_itps_and_gro_from_lammps(
 
     for aid, molid, atype, q, *_ in atoms:
         resnr, resname, local = res_assign[aid]
-        aname = generate_atom_name(resname, local, atype, type_name_map, element_map)
+        aname = output_atom_names[aid]
         mol_lines.append(
             f"{aid:5d} {type_name_map[atype]:6s} {resnr:5d} "
             f"{resname:6s} {aname:6s} {aid:5d} {q: .6f} {masses[atype]:.5f}\n"
@@ -1324,14 +1383,7 @@ def build_gromacs_itps_and_gro_from_lammps(
         f.write(f"{n_atoms:5d}\n")
         for aid, molid, atype, q, x, y, z in atoms:
             resnr, resname, local = res_assign[aid]
-            # Use the same element-tagged naming scheme as the ITP (fallback to legacy if unresolved)
-            aname = generate_atom_name(
-                resname,
-                local,
-                atype,
-                type_name_map,
-                element_map,
-            )
+            aname = output_atom_names[aid]
             resname5 = format_gro_name(resname, width=5, keep_tail=False)
             aname5 = format_gro_name(aname, width=5, keep_tail=True)
             f.write(

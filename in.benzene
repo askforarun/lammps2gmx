@@ -1,3 +1,6 @@
+#
+# Matches md.mdp (9 A LJ/Coulomb cutoffs)
+#
 units real
 dimension 3
 boundary p p p

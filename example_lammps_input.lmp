@@ -1,4 +1,5 @@
 # LAMMPS Input Script for Converted AMBER System
+# Matches md.mdp (9 A LJ/Coulomb cutoffs)
 
 # --------------------- Initialization ---------------------
 units real
@@ -9,7 +10,7 @@ atom_style full
 
 
 # --------------------- Force Field Settings ---------------------
-pair_style      lj/cut/coul/cut 4 4 
+pair_style      lj/cut/coul/cut 9 9 
 pair_modify     mix arithmetic tail no
 bond_style      harmonic
 angle_style      harmonic
@@ -25,4 +26,3 @@ thermo_style custom ebond eangle edihed eimp epair evdwl ecoul elong etail pe
 # Run 0 steps to check energy and system setup
 run 0
 write_data data.lammps_coeff
-

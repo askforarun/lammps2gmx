@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import lammps_to_gro
 
@@ -12,6 +13,62 @@ SCRIPT = REPO_ROOT / "lammps_to_gro.py"
 
 
 class ResidueBlockTests(unittest.TestCase):
+    def test_make_unique_atom_name_appends_atom_serial(self):
+        self.assertEqual(lammps_to_gro.make_unique_atom_name("C", 1), "C1")
+        self.assertEqual(lammps_to_gro.make_unique_atom_name("CL", 12), "CL12")
+        self.assertEqual(lammps_to_gro.make_unique_atom_name("ATOM", 123), "AT123")
+
+    def test_build_residue_local_atom_names_restarts_per_residue(self):
+        atoms = [
+            (1, 1, 1, 0.0, 0.0, 0.0, 0.0),
+            (2, 1, 1, 0.0, 0.0, 0.0, 0.0),
+            (3, 1, 2, 0.0, 0.0, 0.0, 0.0),
+            (4, 1, 1, 0.0, 0.0, 0.0, 0.0),
+        ]
+        res_assign = {
+            1: (1, "ETH", 1),
+            2: (1, "ETH", 2),
+            3: (1, "ETH", 3),
+            4: (2, "ETH", 1),
+        }
+        type_name_map = {1: "c1", 2: "h1"}
+        element_map = {"c1": "C", "h1": "H"}
+
+        atom_names = lammps_to_gro.build_residue_local_atom_names(
+            atoms,
+            res_assign,
+            type_name_map,
+            element_map,
+        )
+
+        self.assertEqual(atom_names[1], "C1")
+        self.assertEqual(atom_names[2], "C2")
+        self.assertEqual(atom_names[3], "H1")
+        self.assertEqual(atom_names[4], "C1")
+
+    def test_detect_element_from_mass_rejects_unknown_mass(self):
+        with self.assertRaisesRegex(
+            ValueError,
+            "Provide explicit type_name_map and element_map",
+        ):
+            lammps_to_gro.detect_element_from_mass(2.5)
+
+    def test_detect_element_from_mass_rejects_ambiguous_mass(self):
+        with patch.object(
+            lammps_to_gro,
+            "MASS_TO_ELEMENT",
+            [
+                (10.0, 11.0, "X"),
+                (10.5, 11.5, "Y"),
+            ],
+        ):
+            with self.assertRaisesRegex(ValueError, "Ambiguous element inference"):
+                lammps_to_gro.detect_element_from_mass(10.75)
+
+    def test_auto_generate_type_maps_includes_atom_type_context_on_failure(self):
+        with self.assertRaisesRegex(ValueError, "atom type 7"):
+            lammps_to_gro.auto_generate_type_maps({7: 2.5})
+
     def test_normalize_blocks_requires_counts(self):
         with self.assertRaisesRegex(ValueError, "residue_block_counts is required"):
             lammps_to_gro.normalize_blocks((90,), ("ETH",))
@@ -143,6 +200,52 @@ class CliResidueAssignmentTests(unittest.TestCase):
             self.assertTrue((outdir / "forcefield.itp").exists())
             self.assertTrue((outdir / "ETHANOL.itp").exists())
             self.assertTrue((outdir / "topol.top").exists())
+
+
+class OutputNamingTests(unittest.TestCase):
+    def test_generated_itp_and_gro_atom_names_are_unique_within_each_residue(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir)
+            gro_path = outdir / "system.gro"
+            itp_path = outdir / "ETHANOL.itp"
+
+            lammps_to_gro.build_gromacs_itps_and_gro_from_lammps(
+                infile=str(REPO_ROOT / "multi_ethanol_data.lammps"),
+                molecule_name="ETHANOL",
+                system_name="POLYMER",
+                residue_block_sizes=(9,),
+                residue_block_counts=(10,),
+                residue_block_names=("ETH",),
+                gro_outfile=str(gro_path),
+                forcefield_outfile=str(outdir / "forcefield.itp"),
+                itp_outfile=str(itp_path),
+                topol_outfile=str(outdir / "topol.top"),
+                write_sorted_infile_copy=False,
+            )
+
+            gro_lines = gro_path.read_text().splitlines()
+            first_residue_names = [line[5:10].strip() for line in gro_lines[2:11]]
+            first_atom_names = [line[10:15].strip() for line in gro_lines[2:11]]
+            second_atom_names = [line[10:15].strip() for line in gro_lines[11:20]]
+
+            self.assertEqual(set(first_residue_names), {"ETH"})
+            self.assertEqual(len(first_atom_names), len(set(first_atom_names)))
+            self.assertEqual(first_atom_names[0], "C1")
+            self.assertEqual(second_atom_names[0], "C1")
+
+            itp_lines = itp_path.read_text().splitlines()
+            atoms_header_idx = itp_lines.index("[ atoms ]")
+            bonds_header_idx = itp_lines.index("[ bonds ]")
+            atoms_lines = [
+                line for line in itp_lines[atoms_header_idx + 2:bonds_header_idx]
+                if line.strip()
+            ]
+            first_itp_atom_names = [line.split()[4] for line in atoms_lines[:9]]
+            second_itp_atom_names = [line.split()[4] for line in atoms_lines[9:18]]
+
+            self.assertEqual(len(first_itp_atom_names), len(set(first_itp_atom_names)))
+            self.assertEqual(first_itp_atom_names[0], "C1")
+            self.assertEqual(second_itp_atom_names[0], "C1")
 
 
 if __name__ == "__main__":

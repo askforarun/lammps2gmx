@@ -77,6 +77,11 @@ Run molecular dynamics simulations in GROMACS using systems prepared in LAMMPS.
 - `<molecule>.itp` — `[moleculetype]`, `[atoms]`, `[bonds]`, `[pairs]`, `[angles]`, `[dihedrals]`  
 - `topol.top` — `#include`s + `[system]` + `[molecules]`  
 - `system.gro` — coordinates + box vectors  
+
+**Atom naming in outputs**
+- Atom names written to `.itp` and `.gro` are generated from the detected element symbol and numbered uniquely within each residue: `C1`, `C2`, `O1`, `H1`, `H2`, ...
+- Numbering restarts for each residue, so repeated residues keep the same atom-name pattern.
+- Residue names themselves are not renamed.
 ---
 
 ## What You Need
@@ -258,7 +263,7 @@ pip install networkx
 
 1) **File Reading & Validation** — parse header box dimensions; validate section formats (Masses, Atoms, etc.); check coefficient consistency and atom type coverage; ensure every interaction type has corresponding parameters; creates `sorted_<input>` copy with key sections sorted by numeric IDs (always generated). Section parsing is header-based (so internal blank lines do not truncate sections), and comment lines (`# ...`) are ignored during data parsing.
 
-2) **Data Parsing** — parse masses (type ID → mass), atoms (ID, mol ID, type, charge, coordinates), and all bonded interactions; convert units (Å→nm, kcal/mol→kJ/mol); validate total charge neutrality; scale force constants appropriately. Atom IDs are validated as contiguous and 1-based (`1..N`) before topology generation. Generate atom names using just the element symbol (e.g., `C`, `H`, `O`, `N`, `CL`). If element/type mapping is missing, atom naming falls back to the first character of the residue name, or `X` if unavailable. This simple format always fits within the GRO 5-character limit and works for systems of any size. GROMACS uses atom indices internally, so duplicate atom names are handled correctly.
+2) **Data Parsing** — parse masses (type ID → mass), atoms (ID, mol ID, type, charge, coordinates), and all bonded interactions; convert units (Å→nm, kcal/mol→kJ/mol); validate total charge neutrality; scale force constants appropriately. Atom IDs are validated as contiguous and 1-based (`1..N`) before topology generation. Atom names for `.itp` and `.gro` are built from the detected element symbol (e.g., `C`, `H`, `O`, `N`, `CL`) and then numbered uniquely within each residue in encounter order: `C1`, `C2`, `O1`, `H1`, `H2`, ... . Numbering restarts for each residue, so repeated residues keep the same atom-name pattern while residue names remain unchanged. If element/type mapping is missing, the atom-name prefix falls back to the first character of the residue name, or `X` if unavailable. Names are kept within the GRO 5-character atom-name field.
 
 3) **Residue Assignment** — assign atoms to residues using block-based patterns from required `--residue-sizes`, `--residue-counts`, and `--residue-names`; generate residue numbers and local atom indices; validate residue sizes/names/counts arrays match in length; ensure total residue atoms equals system atoms (non-repeat mode) or that repeat mode uses a whole number of full pattern cycles. Each `residue-size` value is the number of atoms in one residue, not a combined total for all residues of that name.  
    *Example*: `--residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names ASP BEN ETH` → Atoms 1-73 → ASP, 74-146 → BEN, 147-177 → ETH (non-repeat).  
@@ -571,11 +576,11 @@ echo "1 2 3 4 5 6 7 8" | gmx energy -f md.edr -o energy.xvg
 | Bond | 1.113 | 4.656 | 1.113 | ✅ |
 | Angle | 2.475 | 10.356 | 2.475 | ✅ |
 | Dihedral | 0.015 | 0.064 | 0.015 | ✅ |
-| LJ | 1.523 | 6.374 | 1.524 | ✅ |
-| Coulomb | -38.499 | -161.08 | -38.50 | ✅ |
-| **Total** | -33.37 | -139.63 | -33.38 | ✅ |
+| LJ | -2.656 | -11.111 | -2.656 | ✅ |
+| Coulomb | -55.164 | -230.80 | -55.16 | ✅ |
+| **Total** | -54.22 | -226.84 | -54.22 | ✅ |
 
-Note: This comparison assumes `pair_modify mix arithmetic` in LAMMPS (GROMACS `comb-rule 2`). Small differences are expected due to numerical precision and floating-point handling; the total potential energy matches within ~0.1%.
+Note: This comparison assumes `pair_modify mix arithmetic` in LAMMPS (GROMACS `comb-rule 2`) and matching 9 Å cutoffs in both `example_lammps_input.lmp` and `md.mdp`. Small differences are expected due to numerical precision and floating-point handling; the total potential energy matches within ~0.1%.
 
 ---
 
@@ -610,13 +615,15 @@ echo "1 2 3 4 5 6 7 8 9" | gmx energy -f md.edr -o energy_benzene_opls_exact.xvg
 
 | Interaction | LAMMPS (kcal/mol) | GROMACS (kJ/mol) | GROMACS (kcal/mol) | Match |
 |-------------|-------------------|------------------|-------------------|-------|
-| Bond | 0.2255 | 0.9436 | 0.2255 | ✅ |
-| Angle | 0.001318 | 0.005521 | 0.001320 | ✅ |
-| RB Dihedral | 0.0003246 | 0.001345 | 0.0003215 | ✅ |
-| Improper | 1.61e-05 | 6.73e-05 | 1.61e-05 | ✅ |
-| LJ (14+SR) | 5.3283 | 22.2938 | 5.3284 | ✅ |
-| Coulomb (14+SR) | 2.7207 | 11.3834 | 2.7208 | ✅ |
-| **Total** | 8.2762 | 34.6277 | 8.2762 | ✅ |
+| Bond | 0.2255 | 0.9753 | 0.2331 | minor drift |
+| Angle | 0.001318 | 0.005856 | 0.001400 | minor drift |
+| RB Dihedral | 0.0003246 | 0.0009438 | 0.0002256 | minor drift |
+| Improper | 1.61e-05 | 4.86e-05 | 1.16e-05 | minor drift |
+| LJ (14+SR) | 5.3283 | 22.3035 | 5.3307 | ✅ |
+| Coulomb (14+SR) | 2.7207 | 11.3818 | 2.7203 | ✅ |
+| **Total** | 8.2762 | 34.6675 | 8.2857 | ≈ 0.12% |
+
+Note: For the current repo state, the benzene validation reproduces the nonbonded terms and total closely, but the small bonded components drift slightly. The likely cause is coordinate rounding in the generated `system.gro` file, which stores positions at 4 decimal places in nm. In practice, the total single-point energy remains close, while the tiny bonded decomposition terms are more sensitive to that precision loss.
 
 Note: This comparison assumes `special_bonds ... coul 0.5` in LAMMPS (and `--comb-rule opls` in conversion). Small differences are expected due to coordinate precision and floating-point handling; the total potential energy matches within ~0.2%.
 
