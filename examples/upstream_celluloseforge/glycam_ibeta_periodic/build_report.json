@@ -1,0 +1,120 @@
+{
+  "allomorph": "I-beta",
+  "cellulose_forge_version": "1.4.0",
+  "chain_boundary": "periodic",
+  "chain_count": 8,
+  "chirality_validation": {
+    "configuration": "D-cellulose",
+    "expected_signed_volume_sign": "negative",
+    "minimum_absolute_signed_volume_angstrom3": 1.4897228914310885,
+    "residue_count": 96,
+    "status": "passed",
+    "stereocentre": "C1",
+    "substituent_order": [
+      "O5",
+      "C2",
+      "H1"
+    ]
+  },
+  "crystallographic_atom_count": 2016,
+  "degree_polymerization": 12,
+  "force_field": "GLYCAM",
+  "force_field_atom_count": 2016,
+  "force_field_release": "leaprc.GLYCAM_06j-1",
+  "geometry_annotations": [
+    "shape=slab face=(1,1,0) layers=2",
+    "chains_per_layer=4 total_chains=8",
+    "degree_polymerization=12",
+    "chain_boundary=periodic",
+    "d_hkl=5.316996 angstrom",
+    "vacuum=30.000000 angstrom",
+    "padding_z=0.000000 angstrom total longitudinal padding",
+    "surface normal aligned with Cartesian -z; chains aligned with Cartesian -y",
+    "orientation_transform=proper_rotation determinant=+1",
+    "chain numbering starts at requested low-z face; within each layer low-x to high-x",
+    "size_mode=exact_counts"
+  ],
+  "lammps_validation": {
+    "angle_count": 3936,
+    "atom_count": 2016,
+    "atom_type_count": 6,
+    "bond_count": 2112,
+    "data": "system.data",
+    "dihedral_count": 7488,
+    "dispersion_correction": false,
+    "explicit_pair_override_count": 0,
+    "improper_count": 0,
+    "input": "in.cellulose",
+    "input_scope": "single-point run 0 validation; not a dynamics protocol",
+    "position_restraint_atom_count": 0,
+    "special_bonds": "lj/coul 0 0 1",
+    "urey_bradley_count": 0,
+    "weighted_one_four_count": 0,
+    "zero_force_constant_one_four_dihedrals": 0
+  },
+  "md_engines": [
+    "lammps"
+  ],
+  "outputs": {
+    "coordinates": "structure.pdb",
+    "crystallographic_coordinates": "crystal_structure.pdb",
+    "lammps_data": "system.data",
+    "lammps_input": "in.cellulose"
+  },
+  "periodic_glycosidic_bond_validation": {
+    "mapped_geometry": {
+      "bond_count": 96,
+      "maximum_distance_angstrom": 1.428976320843138
+    },
+    "written_topology": null
+  },
+  "polymer": "cellulose",
+  "reference_generation": {
+    "chain_boundary": "periodic",
+    "closure_bond": {
+      "from": "12:O4",
+      "to": "1:C1"
+    },
+    "degree_polymerization": 12,
+    "force_field": "GLYCAM",
+    "gromacs_conversion": {
+      "fudge_lj": 1.0,
+      "fudge_qq": 1.0,
+      "gromacs_coordinates": "cellulose_periodic_chain.gro",
+      "gromacs_topology": "cellulose_periodic_chain.top",
+      "molecule_count": 1,
+      "molecule_name": "CELLULOSE_CHAIN",
+      "parmed_python_executable": "/Users/arunsrikanthsridhar/miniconda3/bin/python"
+    },
+    "leaprc": "leaprc.GLYCAM_06j-1",
+    "tleap_executable": "/Users/arunsrikanthsridhar/miniconda3/envs/AmberTools25/bin/tleap",
+    "tleap_residues": [
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB",
+      "4GB"
+    ],
+    "validation": {
+      "atom_count": 252,
+      "residue_count": 12,
+      "scaling": {
+        "SCEE_SCALE_FACTOR": [
+          1.0
+        ],
+        "SCNB_SCALE_FACTOR": [
+          1.0
+        ]
+      },
+      "total_charge": 6.661338147750939e-16
+    }
+  },
+  "shape": "slab"
+}

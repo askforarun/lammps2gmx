@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import lammps_to_gro
+from energy_validation import compare_energy_components
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +14,50 @@ SCRIPT = REPO_ROOT / "lammps_to_gro.py"
 
 
 class ResidueBlockTests(unittest.TestCase):
+    def test_energy_validation_accepts_absolute_or_relative_tolerance(self):
+        report = compare_energy_components(
+            {"Bond": 100.0, "Coulomb": -1000.0},
+            {"Bond": 100.5, "Coulomb": -1001.0},
+            absolute_tolerance=0.6,
+            relative_tolerance=0.002,
+        )
+        self.assertTrue(report.passed)
+        self.assertAlmostEqual(
+            report.as_dict()["components"][0]["difference"], 0.5
+        )
+
+    def test_energy_validation_fails_on_missing_component(self):
+        report = compare_energy_components(
+            {"Bond": 10.0, "Angle": 20.0},
+            {"Bond": 10.0},
+            required_components=("Bond", "Angle"),
+        )
+        self.assertFalse(report.passed)
+        angle = [item for item in report.components if item.name == "Angle"][0]
+        self.assertFalse(angle.passed)
+
+    def test_forcefield_profiles_define_uff_and_interface_defaults(self):
+        self.assertEqual(
+            lammps_to_gro.forcefield_profile_defaults("uff"),
+            (1, 3, "yes", 1.0, 0.0),
+        )
+        self.assertEqual(
+            lammps_to_gro.forcefield_profile_defaults("interface"),
+            (1, 3, "yes", 1.0, 1.0),
+        )
+        self.assertEqual(
+            lammps_to_gro.forcefield_profile_defaults("oplsua"),
+            (1, 3, "yes", 0.5, 0.5),
+        )
+        self.assertEqual(
+            lammps_to_gro.forcefield_profile_defaults("glycam"),
+            (1, 2, "yes", 1.0, 1.0),
+        )
+
+    def test_forcefield_profiles_reject_unknown_names(self):
+        with self.assertRaisesRegex(ValueError, "Supported profiles"):
+            lammps_to_gro.forcefield_profile_defaults("unknown")
+
     def test_make_unique_atom_name_appends_atom_serial(self):
         self.assertEqual(lammps_to_gro.make_unique_atom_name("C", 1), "C1")
         self.assertEqual(lammps_to_gro.make_unique_atom_name("CL", 12), "CL12")
