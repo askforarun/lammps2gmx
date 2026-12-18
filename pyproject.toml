@@ -26,7 +26,7 @@ classifiers = [
 networkx = ["networkx>=2.8"]
 
 [project.urls]
-Repository = "https://github.com/askforarun/lammps_to_gro"
+Repository = "https://github.com/askforarun/lammps2gmx"
 
 [project.scripts]
 lammps2gmx = "lammps_to_gro:main"

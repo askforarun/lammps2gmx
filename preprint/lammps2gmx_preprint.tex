@@ -252,7 +252,7 @@ These results apply to the stated commits and inputs.
 
 \section*{Data and Software Availability}
 
-\code{lammps2gmx} 0.2.0 is publicly available under the MIT license at \url{https://github.com/askforarun/lammps_to_gro} and archived at \url{https://doi.org/10.5281/zenodo.18329896}. The repository contains the input files, engine settings, and scripts for the \code{lammps2gmx} and \code{lmp2gro} comparisons; \code{lmp2gro} must be obtained separately. Third-party fixtures retain their own licenses, recorded in the repository. The tests, Tables~\ref{tab:validation}--\ref{tab:forces}, and the \code{lmp2gro} column of Table~\ref{tab:lmp2gro} are run with:
+\code{lammps2gmx} 0.2.0 is publicly available under the MIT license at \url{https://github.com/askforarun/lammps2gmx} and from PyPI at \url{https://pypi.org/project/lammps2gmx/}. The repository contains the input files, engine settings, and scripts for the \code{lammps2gmx} and \code{lmp2gro} comparisons; \code{lmp2gro} must be obtained separately. Third-party fixtures retain their own licenses, recorded in the repository. The tests, Tables~\ref{tab:validation}--\ref{tab:forces}, and the \code{lmp2gro} column of Table~\ref{tab:lmp2gro} are run with:
 \begin{verbatim}
 export LAMMPS_EXE=/path/to/lmp
 python3 -m unittest discover -s tests -q

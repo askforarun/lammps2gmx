@@ -17,8 +17,8 @@ Convert a LAMMPS data file (with force field parameters in the `* Coeffs` sectio
 
 ```bash
 # Clone the repository
-git clone https://github.com/askforarun/lammps_to_gro.git
-cd lammps_to_gro
+git clone https://github.com/askforarun/lammps2gmx.git
+cd lammps2gmx
 
 # Convert LAMMPS data to GROMACS format
 # (Example: 10 ethanol residues × 9 atoms each)
@@ -392,7 +392,7 @@ lammps2gmx --help
 For development from a checkout:
 ```bash
 git clone <repository-url>
-cd lammps_to_gro
+cd lammps2gmx
 python -m pip install -e ".[networkx]"
 lammps2gmx --help
 ```
@@ -943,7 +943,7 @@ Where K1-K4 are the LAMMPS OPLS coefficients (converted to kJ/mol).
 
 ## Open Source
 
-MIT-licensed project. Repo: <https://github.com/askforarun/lammps_to_gro>  
+MIT-licensed project. Repo: <https://github.com/askforarun/lammps2gmx>  
 Contributions welcome via issues/PRs.
 
 ## Contributing
@@ -963,8 +963,8 @@ Contributions are welcome. The following practices support project development:
 ### Development Setup
 
 ```bash
-git clone https://github.com/askforarun/lammps_to_gro.git
-cd lammps_to_gro
+git clone https://github.com/askforarun/lammps2gmx.git
+cd lammps2gmx
 # Test with example files
 python lammps_to_gro.py --infile multi_ethanol_data.lammps --forcefield-profile amber --residue-sizes 9 --residue-counts 10 --residue-names ETH
 # Run regression tests (cross-engine tests are skipped without LAMMPS and GROMACS)
@@ -981,11 +981,10 @@ LAMMPS_EXE=/path/to/lmp python3 -m unittest discover -s tests -v
   title = {lammps2gmx},
   author = {Sridhar, Arun Srikanth},
   type = {software},
-  doi = {10.5281/zenodo.18329896},
-  url = {https://github.com/askforarun/lammps_to_gro}
+  url = {https://github.com/askforarun/lammps2gmx}
 }
 ```
-**Plain text** — Sridhar, Arun Srikanth. *lammps2gmx*. Zenodo, 2024. doi:10.5281/zenodo.18329896
+**Plain text** — Sridhar, Arun Srikanth. *lammps2gmx*. Version 0.2.0, 2026. https://github.com/askforarun/lammps2gmx
 
 ---
 
