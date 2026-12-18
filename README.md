@@ -4,7 +4,7 @@
 
 **Preprint draft:** [`preprint/lammps2gmx_preprint.tex`](https://github.com/askforarun/lammps2gmx/blob/main/preprint/lammps2gmx_preprint.tex)
 
-**Title:** *lammps2gmx: A Validated Workflow for Converting LAMMPS Force-Field Data into GROMACS Topologies and Coordinates*
+**Title:** *lammps2gmx: A Validated Tool for Converting LAMMPS Force-Field Data into GROMACS Topologies and Coordinates*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
