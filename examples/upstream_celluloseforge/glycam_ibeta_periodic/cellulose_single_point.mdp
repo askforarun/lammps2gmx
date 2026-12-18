@@ -1,0 +1,20 @@
+; Matched single-point validation settings for the cellulose fixture.
+integrator              = md
+nsteps                  = 0
+continuation            = yes
+cutoff-scheme           = Verlet
+vdwtype                 = Cut-off
+vdw-modifier            = none
+rvdw                    = 1.0
+coulombtype             = PME
+coulomb-modifier        = none
+rcoulomb                = 1.0
+fourierspacing          = 0.08
+pme-order               = 6
+ewald-rtol              = 1e-6
+constraints              = none
+pbc                     = xyz
+periodic-molecules      = yes
+nstcalcenergy           = 1
+nstenergy               = 1
+nstlog                  = 1

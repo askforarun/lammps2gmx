@@ -45,16 +45,16 @@ python lammps_to_gro.py \
 The generated `[ defaults ]` lines are:
 
 ```text
-UFF-style:       1 3 yes 1.0 0.0
-Interface-style: 1 3 yes 1.0 1.0
-OPLS-UA-style:   1 3 yes 0.5 0.5
+UFF-style:       1 3 yes 1.0 1.0
+Interface-style: 1 2 yes 1.0 1.0
+OPLS-UA-style:   1 3 yes 0.125 0.5
 ```
 
 The accompanying `*_lammps.in` files reproduce the scaling rules used for the
 single-point comparisons documented in the root README. These validate profile
 translation and GROMACS parsing. `multi_ethanol_data.lammps` supplies the
 actual masses, pair coefficients, and bonded coefficients, so this is not an
-independent chemical validation of UFF or Interface FF parameters.
+independent chemical validation of UFF, Interface FF, or OPLS-UA parameters.
 
 The profile names control GROMACS `[ defaults ]` settings only; they do not
 silently replace parameters or infer a force field from atom masses.

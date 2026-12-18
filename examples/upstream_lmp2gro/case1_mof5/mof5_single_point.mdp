@@ -1,0 +1,17 @@
+; Matched single-point validation settings for the MOF-5 fixture.
+integrator              = md
+nsteps                  = 0
+continuation            = yes
+cutoff-scheme           = Verlet
+vdwtype                 = Cut-off
+vdw-modifier            = none
+rvdw                    = 1.2
+coulombtype             = Cut-off
+coulomb-modifier        = none
+rcoulomb                = 1.2
+constraints              = none
+pbc                     = xyz
+periodic-molecules      = yes
+nstcalcenergy           = 1
+nstenergy               = 1
+nstlog                  = 1
