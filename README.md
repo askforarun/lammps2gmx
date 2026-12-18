@@ -217,6 +217,12 @@ matches `pair_modify mix` and `special_bonds` in your LAMMPS input script:
 | `uff` | `3` | `1.0` | `1.0` | UFF-style nonbonded scaling profile |
 | `interface` | `2` | `1.0` | `1.0` | INTERFACE-FF silica convention: arithmetic mixing and full 1-4 interactions |
 
+Add `--lammps-input in.lammps` to check the choice. The conversion then stops if the
+mixing rule, 1-4 factors, units or styles in the script do not match, and names the profile
+that does. It also uses the script's styles for unlabelled sections. It stops if
+it cannot determine the settings, for example when `special_bonds` uses a variable or changes
+between runs. Coefficients set in the script are not read; they produce a warning.
+
 The converter writes every graph-derived 1-4 interaction explicitly in the
 GROMACS `[ pairs ]` section with function 1 (`LJ-14`). The profile's
 `fudgeLJ` and `fudgeQQ` values then apply the selected LAMMPS `special_bonds`
@@ -344,6 +350,7 @@ python lammps_to_gro.py --help
 | `--molecule` | Molecule name for `.itp` | `MOL` |
 | `--system` | System name for topology | `SYSTEM` |
 | `--forcefield-profile` | Nonbonded profile: `amber`, `glycam`, `opls`, `oplsua`, `uff`, or `interface` | Required (or `--comb-rule`) |
+| `--lammps-input` | LAMMPS input script of the source simulation; the conversion stops if it does not match the selected options | Not set |
 | `--comb-rule` | Deprecated compatibility alias for the `amber` or `opls` profile | Not set |
 | `--gro-out` | Output coordinate file | `system.gro` |
 | `--forcefield-out` | Output forcefield file | `forcefield.itp` |

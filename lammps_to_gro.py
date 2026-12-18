@@ -576,9 +576,11 @@ def read_style_labels(lines):
     return labels
 
 
-def validate_style_labels(lines, dihedral_funct=1):
+def validate_style_labels(lines, dihedral_funct=1, script_styles=None):
     """Reject unsupported section styles and report the styles assumed elsewhere."""
     labels = read_style_labels(lines)
+    if script_styles:
+        labels = _merge_styles(labels, script_styles)
     for key, style in labels.items():
         if style is not None and style not in SUPPORTED_STYLES[key]:
             raise ValueError(
@@ -1284,6 +1286,8 @@ def build_gromacs_itps_and_gro_from_lammps(
     repeat_residue_blocks=False,
     # Validation
     total_charge_tolerance=1e-6,
+    # LAMMPS input script; if given, its styles, mixing rule and 1-4 factors must match
+    lammps_input=None,
     # Side outputs
     write_sorted_infile_copy=True,
 ):
@@ -1323,6 +1327,8 @@ def build_gromacs_itps_and_gro_from_lammps(
     if pairs_fudge_qq is not None and pairs_funct != 2:
         raise ValueError("--pairs-fudge-qq requires --pairs-funct 2.")
 
+    script = read_lammps_input(lammps_input) if lammps_input is not None else None
+
     if write_sorted_infile_copy:
         sorted_infile = write_sorted_lammps_data_copy(infile)
     else:
@@ -1342,7 +1348,9 @@ def build_gromacs_itps_and_gro_from_lammps(
     validate_header_box(lines)
     validate_header_settings(lines)
     validate_section_counts(lines)
-    style_labels = validate_style_labels(lines, dihedral_funct)
+    style_labels = validate_style_labels(
+        lines, dihedral_funct, script["styles"] if script else None
+    )
 
     # Validate section formats
     masses_validation = validate_section_format(lines, "Masses", 2)
@@ -1458,6 +1466,11 @@ def build_gromacs_itps_and_gro_from_lammps(
         raise RuntimeError(
             f"Total charge is not zero: {qtot:.6f} (tolerance {total_charge_tolerance:g}). "
             "If this is rounding in the data file, raise --charge-tolerance."
+        )
+
+    if script is not None:
+        validate_against_lammps_input(
+            script, defaults, pairs_fudge_qq, has_charges=any(atom[3] != 0.0 for atom in atoms)
         )
 
     atoms.sort()
@@ -1838,6 +1851,236 @@ def build_gromacs_itps_and_gro_from_lammps(
 
 
 # ============================================================================
+# LAMMPS INPUT SCRIPT
+# ============================================================================
+
+STYLE_COMMANDS = {
+    "pair_style": "Pair Coeffs",
+    "bond_style": "Bond Coeffs",
+    "angle_style": "Angle Coeffs",
+    "dihedral_style": "Dihedral Coeffs",
+    "improper_style": "Improper Coeffs",
+    "atom_style": "Atoms",
+}
+# Commands that can make the simulated system differ from the data file.
+MODEL_COMMANDS = (
+    "pair_coeff", "bond_coeff", "angle_coeff", "dihedral_coeff", "improper_coeff",
+    "set", "replicate", "delete_atoms", "delete_bonds", "create_atoms", "create_bonds",
+    "displace_atoms", "change_box",
+)
+SPECIAL_BONDS_KEYWORDS = {
+    "amber": ((0.0, 0.0, 0.5), (0.0, 0.0, 5.0 / 6.0)),
+    "charmm": ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+    "dreiding": ((0.0, 0.0, 1.0), (0.0, 0.0, 1.0)),
+    "fene": ((0.0, 1.0, 1.0), (0.0, 1.0, 1.0)),
+}
+# Accepts 0.833, 0.8333 and 5/6 as the same factor.
+FUDGE_TOLERANCE = 5.0e-4
+
+
+def _input_commands(path, parents=()):
+    """Yield the words of each LAMMPS command, following literal ``include`` lines."""
+    path = os.path.abspath(path)
+    if path in parents:
+        raise ValueError(f"The LAMMPS input includes itself: {path}")
+    with open(path) as f:
+        text = f.read()
+    for line in re.sub(r"&[ \t]*\n", " ", text).splitlines():
+        words = line.split("#", 1)[0].split()
+        if not words:
+            continue
+        if words[0] == "include":
+            if len(words) != 2 or "$" in words[1]:
+                raise ValueError(f"Cannot follow '{line.strip()}' in the LAMMPS input.")
+            yield from _input_commands(
+                os.path.join(os.path.dirname(path), words[1].strip("\"'")), parents + (path,)
+            )
+        else:
+            yield words
+
+
+def _parse_special_bonds(words):
+    """Return (lj, coul) weights; every command starts from zero, as in LAMMPS."""
+    lj = coul = (0.0, 0.0, 0.0)
+    i = 1
+    while i < len(words):
+        keyword = words[i]
+        if keyword in SPECIAL_BONDS_KEYWORDS:
+            lj, coul = SPECIAL_BONDS_KEYWORDS[keyword]
+            i += 1
+        elif keyword in ("lj", "coul", "lj/coul"):
+            try:
+                weights = tuple(float(value) for value in words[i + 1:i + 4])
+            except ValueError:
+                weights = ()
+            if len(weights) != 3:
+                raise ValueError(f"Cannot read '{' '.join(words)}' in the LAMMPS input.")
+            lj = weights if keyword != "coul" else lj
+            coul = weights if keyword != "lj" else coul
+            i += 4
+        elif keyword in ("angle", "dihedral", "one/five") and words[i + 1:i + 2] in (
+            ["no"], ["off"], ["false"]
+        ):
+            i += 2
+        else:
+            raise ValueError(f"Unsupported or unreadable command '{' '.join(words)}' in the LAMMPS input.")
+    return lj, coul
+
+
+def read_lammps_input(path):
+    """Read the nonbonded settings and styles that apply when a LAMMPS script runs.
+
+    Returns a dict with ``mix``, ``special_lj``, ``special_coul`` and ``styles``.
+    Raises ValueError if the settings cannot be determined with certainty.
+    """
+    units = "lj"  # LAMMPS default
+    pair_style = None
+    mix = "geometric"
+    special = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    styles, snapshots, model_commands = {}, [], []
+
+    for words in _input_commands(path):
+        command = words[0]
+        if command in ("if", "run") and len(words) > 1 and any(
+            name in " ".join(words[1:]) for name in ("special_bonds", "pair_modify", "_style")
+        ) or command in ("clear", "read_restart", "jump"):
+            raise ValueError(
+                f"Cannot check the LAMMPS input: '{' '.join(words)}' can change its settings."
+            )
+        if command in ("units", "special_bonds", "pair_modify") and "$" in " ".join(words[1:]):
+            raise ValueError(
+                f"Cannot check the LAMMPS input: '{' '.join(words)}' uses a variable. "
+                "Replace it with its value."
+            )
+        if command == "units":
+            units = words[1] if len(words) > 1 else None
+        elif command in STYLE_COMMANDS:
+            style = words[1].lower() if len(words) > 1 else ""
+            if style.endswith(ACCELERATOR_SUFFIXES):
+                style = style.rsplit("/", 1)[0]
+            styles[STYLE_COMMANDS[command]] = style
+            if command == "pair_style" and style != pair_style:
+                pair_style, mix = style, "geometric"  # a new style resets pair_modify
+        elif command == "pair_modify" and "mix" in words[:-1]:
+            mix = words[words.index("mix") + 1]
+        elif command == "special_bonds":
+            special = _parse_special_bonds(words)
+        elif command in ("run", "minimize", "rerun"):
+            snapshots.append((mix, special, dict(styles)))
+        elif command in MODEL_COMMANDS and command not in model_commands:
+            model_commands.append(command)
+
+    if units != "real":
+        raise ValueError(f"The LAMMPS input uses units '{units}': only 'real' units are converted.")
+    if pair_style is None:
+        raise ValueError("The LAMMPS input has no pair_style command, so its settings are unknown.")
+    if any(snapshot != snapshots[0] for snapshot in snapshots):
+        raise ValueError(
+            "The LAMMPS input changes its styles, mixing rule or special_bonds between runs, "
+            "so there is no single model to compare with."
+        )
+    if snapshots:
+        mix, special, styles = snapshots[0]
+    if mix not in ("geometric", "arithmetic"):
+        raise ValueError(f"Unsupported 'pair_modify mix {mix}': only geometric and arithmetic are converted.")
+    for name, weights in zip(("lj", "coul"), special):
+        if weights[0] != 0.0 or weights[1] != 0.0:
+            raise ValueError(
+                f"Unsupported special_bonds {name} weights {weights}: the converter excludes "
+                "1-2 and 1-3 interactions, so the first two must be 0."
+            )
+    if model_commands:
+        logger.warning(
+            "These commands in the LAMMPS input are not converted and may make its model differ "
+            f"from the data file: {', '.join(model_commands)}. Data written with write_data "
+            "after them already contains their effect."
+        )
+    return {
+        "mix": mix, "special_lj": list(special[0]), "special_coul": list(special[1]),
+        "styles": styles,
+    }
+
+
+def _merge_styles(labels, script_styles):
+    """Fill unlabelled data-file styles from the script and reject contradictions."""
+    merged = dict(labels)
+    for key, label in labels.items():
+        style = script_styles.get(key)
+        if style is None:
+            continue
+        if style not in SUPPORTED_STYLES[key]:
+            raise ValueError(
+                f"Unsupported LAMMPS style '{style}' for '{key}' in the LAMMPS input. "
+                f"Supported: {', '.join(SUPPORTED_STYLES[key])}."
+            )
+        # Pair styles may differ: the supported ones share the same coefficients.
+        if label is not None and label != style and key != "Pair Coeffs":
+            raise ValueError(
+                f"The data file labels '{key}' as '{label}', but the LAMMPS input uses '{style}'."
+            )
+        merged[key] = label or style
+    return merged
+
+
+def nonbonded_options(settings, has_charges=True):
+    """Return the profiles and extra options that reproduce ``read_lammps_input`` settings.
+
+    The 1-4 Coulomb factor is ignored for systems without charges.  Raises ValueError
+    if no profile fits.
+    """
+    rule = 2 if settings["mix"] == "arithmetic" else 3
+    lj_14, coul_14 = settings["special_lj"][2], settings["special_coul"][2]
+    candidates = [
+        name for name, values in FORCEFIELD_PROFILES.items()
+        if values[1] == rule and abs(values[3] - lj_14) <= FUDGE_TOLERANCE
+    ]
+    if not candidates:
+        raise ValueError(
+            f"No profile matches the LAMMPS input: mix {settings['mix']} with 1-4 LJ factor {lj_14:g} "
+            f"and 1-4 Coulomb factor {coul_14:g}. Without a special_bonds command, LAMMPS uses 0 for both."
+        )
+    exact = [
+        name for name in candidates
+        if not has_charges or abs(FORCEFIELD_PROFILES[name][4] - coul_14) <= FUDGE_TOLERANCE
+    ]
+    if exact:
+        return exact, {}
+    return candidates, {"pairs_funct": 2, "pairs_fudge_qq": coul_14}
+
+
+def validate_against_lammps_input(settings, defaults, pairs_fudge_qq=None, has_charges=True):
+    """Stop if the chosen nonbonded settings differ from the LAMMPS input."""
+    coul_14 = defaults[4] if pairs_fudge_qq is None else pairs_fudge_qq
+    chosen = {
+        "mixing rule": "arithmetic" if defaults[1] == 2 else "geometric",
+        "1-4 LJ factor": defaults[3], "1-4 Coulomb factor": coul_14,
+    }
+    script = {
+        "mixing rule": settings["mix"], "1-4 LJ factor": settings["special_lj"][2],
+        "1-4 Coulomb factor": settings["special_coul"][2],
+    }
+    differences = []
+    for name, value in chosen.items():
+        if name == "1-4 Coulomb factor" and not has_charges:
+            continue
+        expected = script[name]
+        same = value == expected if name == "mixing rule" else abs(value - expected) <= FUDGE_TOLERANCE
+        if not same:
+            differences.append(f"{name} {value} (LAMMPS input: {expected})")
+    if not differences:
+        return
+    profiles, extra = nonbonded_options(settings, has_charges)
+    advice = f"Use --forcefield-profile {' or '.join(profiles)}"
+    if extra:
+        advice += f" with --pairs-funct 2 --pairs-fudge-qq {extra['pairs_fudge_qq']:g}"
+    elif pairs_fudge_qq is not None:
+        advice += " without --pairs-fudge-qq"
+    raise ValueError(
+        f"The selected settings do not match the LAMMPS input: {'; '.join(differences)}. {advice}."
+    )
+
+
+# ============================================================================
 # INSPECTION AND MACHINE-READABLE OUTPUT
 # ============================================================================
 
@@ -1885,12 +2128,13 @@ def _molecule_layout(atom_rows, max_blocks=20):
     }
 
 
-def inspect_lammps_data(infile, total_charge_tolerance=1e-6):
+def inspect_lammps_data(infile, total_charge_tolerance=1e-6, lammps_input=None):
     """Describe a LAMMPS data file and test whether it converts, without leaving files.
 
     The test is a complete conversion in a temporary directory, so it applies every
     check of a real one.  It uses a placeholder nonbonded profile and one residue;
-    neither affects the checks.
+    neither affects the checks.  With ``lammps_input``, the profiles that match the
+    script are reported as well.
     """
     with open(infile) as f:
         lines = f.readlines()
@@ -1919,6 +2163,8 @@ def inspect_lammps_data(infile, total_charge_tolerance=1e-6):
             ),
             "residue_names": "One name for each entry of residue_sizes.",
         },
+        "lammps_input": None,
+        "matching_profiles": None,
         "profiles": {
             name: {
                 "mix": "arithmetic" if values[1] == 2 else "geometric",
@@ -1935,9 +2181,18 @@ def inspect_lammps_data(infile, total_charge_tolerance=1e-6):
     logger.handlers, logger.propagate = [collector], False
     logger.setLevel(logging.WARNING)
     try:
+        defaults = forcefield_profile_defaults("amber")
+        script = None
+        if lammps_input is not None:
+            script = report["lammps_input"] = read_lammps_input(lammps_input)
+            dihedral_style = dihedral_style or script["styles"].get("Dihedral Coeffs")
+            if dihedral_style == "opls":
+                dihedral_funct = report["suggested"]["dihedral_funct"] = 3
+        has_charges = True
         try:
             report["box_nm"] = [round(v, 6) for v in parse_box_from_header(lines)]
             atoms = [s.split() for s in iter_data_lines(read_section(lines, "Atoms"))]
+            has_charges = any(float(t[3]) != 0.0 for t in atoms)
             report["net_charge"] = round(sum(float(t[3]) for t in atoms), 9)
             for s in iter_data_lines(read_section(lines, "Masses")):
                 atom_type, mass = int(s.split()[0]), float(s.split()[1])
@@ -1950,6 +2205,12 @@ def inspect_lammps_data(infile, total_charge_tolerance=1e-6):
             report["suggested"].update(layout or {})
         except (ValueError, IndexError, RuntimeError):
             pass  # The conversion below reports the problem in full.
+
+        extra = {}
+        if script is not None:
+            report["matching_profiles"], extra = nonbonded_options(script, has_charges)
+            report["suggested"].update(extra)
+            defaults = forcefield_profile_defaults(report["matching_profiles"][0])
 
         if dihedral_style is None:
             # Unlabelled OPLS rows do not fit the other styles.
@@ -1968,12 +2229,14 @@ def inspect_lammps_data(infile, total_charge_tolerance=1e-6):
                 itp_outfile=os.path.join(tmp, "molecule.itp"),
                 topol_outfile=os.path.join(tmp, "topol.top"),
                 gro_outfile=os.path.join(tmp, "system.gro"),
-                defaults=forcefield_profile_defaults("amber"),
+                defaults=defaults,
                 residue_block_sizes=(max(report["counts"]["atoms"], 1),),
                 residue_block_names=("MOL",),
                 residue_block_counts=(1,),
                 dihedral_funct=dihedral_funct,
                 total_charge_tolerance=total_charge_tolerance,
+                lammps_input=lammps_input,
+                **extra,
                 write_sorted_infile_copy=False,
             )
         report["convertible"] = True
@@ -1982,7 +2245,7 @@ def inspect_lammps_data(infile, total_charge_tolerance=1e-6):
     finally:
         logger.handlers, logger.propagate = handlers, propagate
         logger.setLevel(level)
-    report["warnings"] = collector.messages
+    report["warnings"] = list(dict.fromkeys(collector.messages))
     return report
 
 
@@ -2056,6 +2319,15 @@ Examples:
         "--json",
         action="store_true",
         help="Print the result or error as one JSON object on stdout"
+    )
+
+    parser.add_argument(
+        "--lammps-input",
+        default=None,
+        help=(
+            "LAMMPS input script of the source simulation. The conversion stops if its styles, "
+            "pair_modify mix or special_bonds do not match the selected options"
+        )
     )
 
     # Output options
@@ -2253,7 +2525,9 @@ def main(argv=None):
     residue_counts = tuple(args.residue_counts) if args.residue_counts else None
     try:
         if args.inspect:
-            report = inspect_lammps_data(args.infile, args.charge_tolerance)
+            report = inspect_lammps_data(
+                args.infile, args.charge_tolerance, args.lammps_input
+            )
             print(json.dumps(report, indent=2))
             sys.exit(0 if report["convertible"] else 3)
 
@@ -2293,6 +2567,7 @@ def main(argv=None):
             pairs_fudge_qq=args.pairs_fudge_qq,
             pairs_method=args.pairs_method,
             total_charge_tolerance=args.charge_tolerance,
+            lammps_input=args.lammps_input,
         )
 
         if args.json:
@@ -2307,6 +2582,7 @@ def main(argv=None):
                     "coordinates": gro_out,
                 },
                 "forcefield_profile": profile,
+                "checked_against_lammps_input": args.lammps_input is not None,
                 "warnings": collector.messages,
             }, indent=2))
             sys.exit(0)
