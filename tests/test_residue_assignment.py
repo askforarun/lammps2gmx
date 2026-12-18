@@ -39,20 +39,65 @@ class ResidueBlockTests(unittest.TestCase):
     def test_forcefield_profiles_define_uff_and_interface_defaults(self):
         self.assertEqual(
             lammps_to_gro.forcefield_profile_defaults("uff"),
-            (1, 3, "yes", 1.0, 0.0),
-        )
-        self.assertEqual(
-            lammps_to_gro.forcefield_profile_defaults("interface"),
             (1, 3, "yes", 1.0, 1.0),
         )
         self.assertEqual(
+            lammps_to_gro.forcefield_profile_defaults("interface"),
+            (1, 2, "yes", 1.0, 1.0),
+        )
+        self.assertEqual(
             lammps_to_gro.forcefield_profile_defaults("oplsua"),
-            (1, 3, "yes", 0.5, 0.5),
+            (1, 3, "yes", 0.125, 0.5),
         )
         self.assertEqual(
             lammps_to_gro.forcefield_profile_defaults("glycam"),
             (1, 2, "yes", 1.0, 1.0),
         )
+        self.assertEqual(
+            lammps_to_gro.forcefield_profile_defaults("opls"),
+            (1, 3, "yes", 0.5, 0.5),
+        )
+
+    def test_fourier_angle_uses_exact_gromacs_function_two_mapping(self):
+        k, theta0 = lammps_to_gro.fourier_to_gromos_exact(10.0, 0.34375, 0.375, 0.28125)
+        self.assertAlmostEqual(k, 4.0 * 10.0 * 0.28125 * 4.184)
+        self.assertAlmostEqual(theta0, 109.4712206345, places=6)
+
+    def test_fourier_angle_rejects_nonrepresentable_coefficients(self):
+        with self.assertRaisesRegex(ValueError, "not exactly representable"):
+            lammps_to_gro.fourier_to_gromos_exact(1.0, 0.2, 1.0, 1.0)
+
+    def test_uff_fourier_improper_uses_validated_harmonic_correction(self):
+        phi, force_constant = lammps_to_gro.fourier_improper_to_harmonic(
+            2.0, 1.0, -1.0, 0.0
+        )
+        self.assertEqual(phi, 0.0)
+        self.assertAlmostEqual(force_constant, 2.25 * 2.0 * 4.184)
+
+    def test_uff_fourier_improper_honours_all_flag(self):
+        self.assertEqual(
+            lammps_to_gro.harmonic_improper_atoms(1, 2, 3, 4, 0), [(1, 2, 3, 4)]
+        )
+        self.assertEqual(
+            lammps_to_gro.harmonic_improper_atoms(1, 2, 3, 4, 1),
+            [(1, 2, 3, 4), (1, 3, 4, 2), (1, 4, 2, 3)],
+        )
+
+    def test_fourier_improper_rejects_nonrepresentable_constant(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported Fourier improper"):
+            lammps_to_gro.fourier_improper_to_harmonic(1.0, 2.0, 1.0, 0.0)
+
+    def test_explicit_pair_combination_rules(self):
+        arithmetic = lammps_to_gro.combine_pair_lj_parameters(
+            (0.2, 1.0), (0.4, 4.0), 2
+        )
+        geometric = lammps_to_gro.combine_pair_lj_parameters(
+            (0.2, 1.0), (0.4, 4.0), 3
+        )
+        self.assertAlmostEqual(arithmetic[0], 0.3)
+        self.assertAlmostEqual(arithmetic[1], 2.0)
+        self.assertAlmostEqual(geometric[0], (0.2 * 0.4) ** 0.5)
+        self.assertAlmostEqual(geometric[1], 2.0)
 
     def test_forcefield_profiles_reject_unknown_names(self):
         with self.assertRaisesRegex(ValueError, "Supported profiles"):
@@ -97,6 +142,11 @@ class ResidueBlockTests(unittest.TestCase):
             "Provide explicit type_name_map and element_map",
         ):
             lammps_to_gro.detect_element_from_mass(2.5)
+
+    def test_united_atom_masses_are_not_misclassified_as_elements(self):
+        for mass in (14.027, 16.043):
+            with self.assertRaisesRegex(ValueError, "Cannot infer an element"):
+                lammps_to_gro.detect_element_from_mass(mass)
 
     def test_detect_element_from_mass_rejects_ambiguous_mass(self):
         with patch.object(
@@ -202,6 +252,8 @@ class CliResidueAssignmentTests(unittest.TestCase):
         result = self.run_cli(
             "--infile",
             "multi_ethanol_data.lammps",
+            "--forcefield-profile",
+            "amber",
             "--residue-sizes",
             "50",
             "--residue-counts",
@@ -220,6 +272,8 @@ class CliResidueAssignmentTests(unittest.TestCase):
             result = self.run_cli(
                 "--infile",
                 "multi_ethanol_data.lammps",
+                "--forcefield-profile",
+                "amber",
                 "--molecule",
                 "ETHANOL",
                 "--system",
@@ -247,6 +301,138 @@ class CliResidueAssignmentTests(unittest.TestCase):
             self.assertTrue((outdir / "topol.top").exists())
 
 
+    def convert_ethanol(self, outdir, *extra):
+        return self.run_cli(
+            "--infile", "multi_ethanol_data.lammps",
+            "--residue-sizes", "9",
+            "--residue-counts", "10",
+            "--residue-names", "ETH",
+            "--gro-out", str(outdir / "system.gro"),
+            "--forcefield-out", str(outdir / "ff" / "forcefield.itp"),
+            "--itp-out", str(outdir / "mol.itp"),
+            "--topol-out", str(outdir / "topol.top"),
+            *extra,
+        )
+
+    def test_cli_includes_are_relative_to_topology(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir)
+            (outdir / "ff").mkdir()
+            result = self.convert_ethanol(outdir, "--forcefield-profile", "amber")
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            topology = (outdir / "topol.top").read_text()
+            self.assertIn('#include "ff/forcefield.itp"', topology)
+            self.assertIn('#include "mol.itp"', topology)
+
+    def test_cli_explicit_pairs_apply_fudge_lj(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir)
+            (outdir / "ff").mkdir()
+            epsilons = {}
+            for profile in ("oplsua", "uff"):  # same mixing, fudgeLJ 0.125 and 1.0
+                result = self.convert_ethanol(
+                    outdir, "--forcefield-profile", profile, "--pairs-funct", "2"
+                )
+                self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+                pairs = (outdir / "mol.itp").read_text().split("[ pairs ]")[1].split("[")[0]
+                rows = [line.split() for line in pairs.splitlines() if line.strip()]
+                epsilons[profile] = [float(row[-1]) for row in rows if row[0] != ";"]
+            self.assertEqual(len(epsilons["uff"]), 120)
+            for scaled, full in zip(epsilons["oplsua"], epsilons["uff"]):
+                self.assertAlmostEqual(scaled, 0.125 * full, places=5)
+
+    def test_cli_rejects_invalid_option_combinations(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir)
+            (outdir / "ff").mkdir()
+            for extra, message in (
+                (("--comb-rule", "opls", "--forcefield-profile", "uff"), "cannot be combined"),
+                (("--comb-rule", "opls", "--forcefield-profile", "amber"), "cannot be combined"),
+                ((), "--forcefield-profile is required"),
+                (("--comb-rule", "amber", "--bond-funct", "2"), "--bond-funct only supports 1"),
+                (("--comb-rule", "amber", "--angle-funct", "2"), "--angle-funct is only supported"),
+            ):
+                with self.subTest(extra=extra):
+                    result = self.convert_ethanol(outdir, *extra)
+                    self.assertEqual(result.returncode, 3)
+                    self.assertIn(message, result.stdout)
+                    self.assertNotIn("Traceback", result.stderr)
+
+
+class UnsupportedInputTests(unittest.TestCase):
+    """Inputs that cannot be translated must stop, not convert to something else."""
+
+    def convert(self, *replacements, dihedral_funct=1):
+        text = (REPO_ROOT / "multi_ethanol_data.lammps").read_text()
+        for old, new in replacements:
+            self.assertIn(old, text)
+            text = text.replace(old, new, 1)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outdir = Path(tmpdir)
+            (outdir / "in.data").write_text(text)
+            lammps_to_gro.build_gromacs_itps_and_gro_from_lammps(
+                infile=str(outdir / "in.data"),
+                residue_block_sizes=(9,),
+                residue_block_counts=(10,),
+                residue_block_names=("ETH",),
+                defaults=lammps_to_gro.forcefield_profile_defaults("amber"),
+                dihedral_funct=dihedral_funct,
+                gro_outfile=str(outdir / "system.gro"),
+                forcefield_outfile=str(outdir / "forcefield.itp"),
+                itp_outfile=str(outdir / "mol.itp"),
+                topol_outfile=str(outdir / "topol.top"),
+                write_sorted_infile_copy=False,
+            )
+            return (outdir / "mol.itp").read_text()
+
+    def test_unsupported_inputs_are_rejected(self):
+        cases = {
+            "tilt": ("zlo zhi", "zlo zhi\n5.0 0.0 0.0 xy xz yz", "Triclinic"),
+            "units": ("units = real", "units = metal", "units 'metal'"),
+            "pair": ("# lj/cut/coul/long", "# buck/coul/long", "'buck/coul/long'"),
+            "pair 1-4": ("1 0.1078 3.39771", "1 0.1078 3.39771 0.05 3.3", "expected 3 columns"),
+            "bond": ("Bond Coeffs # harmonic", "Bond Coeffs # class2", "'class2'"),
+            "bond columns": ("1 228.89 1.5354", "1 1.5354 228.89 0.0 0.0", "expected 3 columns"),
+            "angle": ("Angle Coeffs # harmonic", "Angle Coeffs # cosine/squared",
+                      "'cosine/squared'"),
+            "dihedral": ("Dihedral Coeffs # fourier", "Dihedral Coeffs # opls",
+                         "--dihedral-funct 3"),
+            "atoms": ("Atoms # full", "Atoms # charge", "'charge'"),
+        }
+        for name, (old, new, message) in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.convert((old, new))
+
+    def test_opls_conversion_rejects_other_dihedral_styles(self):
+        with self.assertRaisesRegex(ValueError, "uses 'fourier'"):
+            self.convert(dihedral_funct=3)
+
+    def test_zero_tilt_and_accelerated_styles_are_accepted(self):
+        self.convert(
+            ("zlo zhi", "zlo zhi\n0.0 0.0 0.0 xy xz yz"),
+            ("# lj/cut/coul/long", "# lj/cut/coul/long/omp"),
+        )
+
+    def test_unlabelled_sections_warn_with_assumed_style(self):
+        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+            self.convert(("Angle Coeffs # harmonic", "Angle Coeffs"))
+        output = "\n".join(logs.output)
+        self.assertIn("Angle Coeffs: harmonic (3 columns)", output)
+        self.assertNotIn("Bond Coeffs:", output)
+
+    def test_charmm_label_resolves_integer_force_constants(self):
+        row = ["1", "1", "3", "180", "0.0"]
+        self.assertEqual(lammps_to_gro.dihedral_row_style(row, "charmm"), "charmm")
+        self.assertIs(
+            lammps_to_gro.validate_dihedral_coeffs([" ".join(row)], style="charmm"), True
+        )
+
+    def test_api_requires_defaults(self):
+        with self.assertRaisesRegex(ValueError, "defaults is required"):
+            lammps_to_gro.build_gromacs_itps_and_gro_from_lammps("unused.data")
+
+
 class OutputNamingTests(unittest.TestCase):
     def test_generated_itp_and_gro_atom_names_are_unique_within_each_residue(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -265,6 +451,7 @@ class OutputNamingTests(unittest.TestCase):
                 forcefield_outfile=str(outdir / "forcefield.itp"),
                 itp_outfile=str(itp_path),
                 topol_outfile=str(outdir / "topol.top"),
+                defaults=lammps_to_gro.forcefield_profile_defaults("amber"),
                 write_sorted_infile_copy=False,
             )
 

@@ -9,7 +9,9 @@
 
 import argparse
 import logging
+import math
 import os
+import re
 import sys
 from collections import deque
 
@@ -24,20 +26,20 @@ ATOMIC_NUMBERS = {
     "CL": 17, "BR": 35, "I": 53, "SI": 14, "ZN": 30
 }
 
-# Mass ranges for element detection (atomic mass units)
+# Narrow windows avoid interpreting united-atom CH2/CH4 masses as N/O.
 MASS_TO_ELEMENT = [
-    (1.0, 1.1, "H"),      # Hydrogen ~1.008
-    (12.0, 12.1, "C"),    # Carbon ~12.011
-    (14.0, 14.1, "N"),    # Nitrogen ~14.007
-    (15.9, 16.1, "O"),    # Oxygen ~15.999
-    (19.0, 19.1, "F"),    # Fluorine ~18.998
-    (30.9, 31.1, "P"),    # Phosphorus ~30.974
-    (32.0, 32.1, "S"),    # Sulfur ~32.065
-    (35.4, 35.5, "CL"),   # Chlorine ~35.453
-    (79.9, 80.0, "BR"),   # Bromine ~79.904
-    (126.9, 127.0, "I"),  # Iodine ~126.904
-    (28.0, 28.1, "SI"),   # Silicon ~28.085
-    (65.3, 65.5, "ZN"),   # Zinc ~65.38
+    (1.00, 1.02, "H"),
+    (12.00, 12.02, "C"),
+    (13.99, 14.02, "N"),
+    (15.98, 16.02, "O"),
+    (18.98, 19.02, "F"),
+    (30.96, 30.99, "P"),
+    (32.04, 32.08, "S"),
+    (35.43, 35.47, "CL"),
+    (79.88, 79.93, "BR"),
+    (126.88, 126.93, "I"),
+    (28.06, 28.11, "SI"),
+    (65.35, 65.41, "ZN"),
 ]
 
 
@@ -113,11 +115,14 @@ KCAL_TO_KJ = 4.184
 FORCEFIELD_PROFILES = {
     "amber": (1, 2, "yes", 0.5, 0.8333),
     "glycam": (1, 2, "yes", 1.0, 1.0),
-    "opls": (1, 2, "yes", 0.5, 0.5),
-    "oplsua": (1, 3, "yes", 0.5, 0.5),
-    "opls-ua": (1, 3, "yes", 0.5, 0.5),
-    "uff": (1, 3, "yes", 1.0, 0.0),
-    "interface": (1, 3, "yes", 1.0, 1.0),
+    "opls": (1, 3, "yes", 0.5, 0.5),
+    # OPLS-UA peptides scale 1-4 LJ by 1/8 and Coulomb by 1/2 (Tinker oplsua.prm:
+    # vdw-14-scale 8.0, chg-14-scale 2.0), unlike the OPLS-AA factors of 1/2.
+    "oplsua": (1, 3, "yes", 0.125, 0.5),
+    "opls-ua": (1, 3, "yes", 0.125, 0.5),
+    "uff": (1, 3, "yes", 1.0, 1.0),
+    # The INTERFACE-FF silica fixture uses pair_modify mix arithmetic.
+    "interface": (1, 2, "yes", 1.0, 1.0),
 }
 
 
@@ -146,6 +151,18 @@ SECTION_HEADERS = (
     "Impropers",
     "Velocities",
 )
+
+# LAMMPS styles the converter can translate.  LAMMPS (write_data) labels sections
+# with the style, for example "Angle Coeffs # harmonic".
+SUPPORTED_STYLES = {
+    "Pair Coeffs": ("lj/cut", "lj/cut/coul/cut", "lj/cut/coul/long", "lj/cut/coul/msm"),
+    "Bond Coeffs": ("harmonic",),
+    "Angle Coeffs": ("harmonic", "fourier"),
+    "Dihedral Coeffs": ("fourier", "harmonic", "charmm", "opls"),
+    "Improper Coeffs": ("cvff", "fourier"),
+    "Atoms": ("full",),
+}
+ACCELERATOR_SUFFIXES = ("/gpu", "/intel", "/kk", "/omp", "/opt")
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
@@ -470,6 +487,90 @@ def validate_header_box(lines):
     return True
 
 
+def validate_header_settings(lines):
+    """Reject header settings that the converter cannot represent."""
+    units = re.search(r"\bunits\s*=\s*(\S+)", lines[0]) if lines else None
+    if units and units.group(1).rstrip(",") != "real":
+        raise ValueError(
+            f"Unsupported LAMMPS units '{units.group(1)}': only 'real' units are converted."
+        )
+    for line in lines:
+        s = line.split("#", 1)[0].strip()
+        if s.startswith("Masses"):
+            break
+        t = s.split()
+        if t[3:] == ["xy", "xz", "yz"] and any(float(value) != 0.0 for value in t[:3]):
+            raise ValueError(
+                f"Triclinic boxes are not supported (xy xz yz = {' '.join(t[:3])}): "
+                "the tilt would be lost in the GROMACS box."
+            )
+
+
+def read_style_labels(lines):
+    """Return {section: style} from LAMMPS section labels; None where unlabelled."""
+    labels = {}
+    for key in SUPPORTED_STYLES:
+        for line in lines:
+            if line.strip().startswith(key):
+                words = line.split("#", 1)[1].split() if "#" in line else []
+                style = words[0].lower() if words else None
+                if style and style.endswith(ACCELERATOR_SUFFIXES):
+                    style = style.rsplit("/", 1)[0]
+                labels[key] = style
+                break
+    return labels
+
+
+def validate_style_labels(lines, dihedral_funct=1):
+    """Reject unsupported section styles and report the styles assumed elsewhere."""
+    labels = read_style_labels(lines)
+    for key, style in labels.items():
+        if style is not None and style not in SUPPORTED_STYLES[key]:
+            raise ValueError(
+                f"Unsupported LAMMPS style '{style}' in section '{key}'. "
+                f"Supported: {', '.join(SUPPORTED_STYLES[key])}."
+            )
+
+    dihedral = labels.get("Dihedral Coeffs")
+    if dihedral == "opls" and dihedral_funct != 3:
+        raise ValueError("Dihedral style 'opls' requires --dihedral-funct 3.")
+    if dihedral not in (None, "opls") and dihedral_funct == 3:
+        raise ValueError(
+            f"--dihedral-funct 3 converts OPLS dihedrals, but the data file uses '{dihedral}'."
+        )
+
+    unlabelled = [key for key, style in labels.items() if style is None]
+    if unlabelled:
+        assumed = {
+            "Pair Coeffs": "lj/cut",
+            "Bond Coeffs": "harmonic",
+            "Angle Coeffs": "harmonic (3 columns) or fourier (5 columns)",
+            "Dihedral Coeffs": (
+                "opls" if dihedral_funct == 3
+                else "harmonic, charmm or fourier by column count"
+            ),
+            "Improper Coeffs": "cvff (4 columns) or fourier (6 columns)",
+            "Atoms": "full",
+        }
+        logger.warning(
+            "The data file does not name the LAMMPS style of some sections. "
+            "Check these assumptions against your LAMMPS input script: "
+            + "; ".join(f"{key}: {assumed[key]}" for key in unlabelled)
+        )
+    return labels
+
+
+def dihedral_row_style(parts, style=None):
+    """Return the style of one non-OPLS dihedral row, inferring it if unlabelled."""
+    if style is not None:
+        return style
+    if len(parts) == 5 and not parts[1].lstrip("+-").isdigit():
+        return "charmm"
+    if len(parts) == 4:
+        return "harmonic"
+    return "fourier"
+
+
 def validate_section_format(lines, section_name, expected_columns=None):
     """Validate that a section has the correct format and expected number of columns."""
     section_lines = read_section(lines, section_name)
@@ -511,15 +612,15 @@ def validate_section_format(lines, section_name, expected_columns=None):
 
 
 def validate_pair_coeffs(section_lines):
-    """Validate Pair Coeffs lines: id epsilon sigma (>=3 columns)."""
+    """Validate Pair Coeffs lines: id epsilon sigma (exactly 3 columns)."""
     errors = []
     for i, line in enumerate(section_lines, 1):
-        s = line.strip()
+        s = line.split("#", 1)[0].strip()
         if not s or s.startswith("#"):
             continue
         parts = s.split()
-        if len(parts) < 3:
-            errors.append(f"Pair Coeffs line {i}: expected >= 3 columns (id epsilon sigma), got {len(parts)}: '{s}'")
+        if len(parts) != 3:
+            errors.append(f"Pair Coeffs line {i}: expected 3 columns (id epsilon sigma), got {len(parts)}: '{s}' (per-type cutoffs and separate 1-4 parameters are not supported)")
             continue
         try:
             int(parts[0])
@@ -531,15 +632,15 @@ def validate_pair_coeffs(section_lines):
 
 
 def validate_bond_coeffs(section_lines):
-    """Validate Bond Coeffs lines: id k r0 (>=3 columns)."""
+    """Validate Bond Coeffs lines: id k r0 (exactly 3 columns)."""
     errors = []
     for i, line in enumerate(section_lines, 1):
-        s = line.strip()
+        s = line.split("#", 1)[0].strip()
         if not s or s.startswith("#"):
             continue
         parts = s.split()
-        if len(parts) < 3:
-            errors.append(f"Bond Coeffs line {i}: expected >= 3 columns (id k r0), got {len(parts)}: '{s}'")
+        if len(parts) != 3:
+            errors.append(f"Bond Coeffs line {i}: expected 3 columns (id k r0), got {len(parts)}: '{s}' (only harmonic bonds are supported)")
             continue
         try:
             int(parts[0])
@@ -601,41 +702,83 @@ def convert_opls_to_rb(k1, k2, k3, k4):
     return c0, c1, c2, c3, c4, c5
 
 
-def fit_fourier_to_gromos(k, c0, c1, c2):
-    """Fit a LAMMPS Fourier potential to GROMACS angle function 2."""
-    import math
+def fourier_to_gromos_exact(k, c0, c1, c2, tolerance=1.0e-8):
+    """Map a representable LAMMPS Fourier angle to GROMACS function 2.
 
-    samples = 720
+    GROMACS function 2 is 1/2*k*(cos(theta)-cos(theta0))**2.  It is exactly
+    equivalent to K*(C0+C1*cos(theta)+C2*cos(2*theta)) only when
+    C0=C2+C1**2/(8*C2).  Refuse other coefficient sets instead of fitting them.
+    """
+    if abs(c2) <= tolerance:
+        if abs(c1) <= tolerance and abs(c0) <= tolerance:
+            return 0.0, 0.0
+        raise ValueError(
+            "Fourier angle is not exactly representable by GROMACS function 2 "
+            "because C2 is zero; provide a compatible angle form or explicit mapping."
+        )
+    expected_c0 = c2 + (c1 * c1) / (8.0 * c2)
+    if abs(c0 - expected_c0) > tolerance * max(1.0, abs(c0), abs(expected_c0)):
+        raise ValueError(
+            "Fourier angle is not exactly representable by GROMACS function 2: "
+            f"C0={c0:g}, expected {expected_c0:g} from C1/C2."
+        )
+    cos_theta0 = -c1 / (4.0 * c2)
+    if abs(cos_theta0) > 1.0 + tolerance:
+        raise ValueError(
+            "Fourier angle equilibrium cosine is outside [-1, 1]; "
+            "an exact GROMACS function-2 mapping is unavailable."
+        )
+    cos_theta0 = max(-1.0, min(1.0, cos_theta0))
+    theta0 = math.degrees(math.acos(cos_theta0))
+    return 4.0 * k * c2 * KCAL_TO_KJ, theta0
 
-    def energy(theta):
-        radians = math.radians(theta)
-        return k * KCAL_TO_KJ * (c0 + c1 * math.cos(radians) + c2 * math.cos(2 * radians))
 
-    theta = [-180 + 360 * i / samples for i in range(samples + 1)]
-    values = [energy(value) for value in theta]
-    best = None
-    for theta0 in theta:
-        cos0 = math.cos(math.radians(theta0))
-        basis = [0.5 * (math.cos(math.radians(value)) - cos0) ** 2 for value in theta]
-        denom = sum(value * value for value in basis)
-        if denom == 0.0:
-            continue
-        fitted_k = max(0.0, sum(value * target for value, target in zip(basis, values)) / denom)
-        error = sum((target - fitted_k * value) ** 2 for value, target in zip(basis, values))
-        if best is None or error < best[0]:
-            best = (error, theta0, fitted_k)
-    if best is None:
-        raise ValueError("Cannot fit Fourier coefficient set")
-    return best[2], best[1]
+def fourier_improper_to_harmonic(k, c0, c1, c2, tolerance=1.0e-8):
+    """Convert one UFF Fourier out-of-plane term to a GROMACS harmonic improper.
+
+    Only E = K*(1 - cos(omega)) is supported (C0=1, C1=-1, C2=0), written with
+    the central atom first, as LAMMPS requires.  The result is a small-angle
+    approximation, not an exact mapping.
+
+    If the central atom sits a height h above the plane of three neighbours at
+    equal bond length r, each out-of-plane angle is omega = 3h/r and the GROMACS
+    improper angle is xi = 2h/r.  One LAMMPS term is then K*omega**2/2 = 4.5*K*(h/r)**2
+    and the GROMACS term is k*xi**2/2 = 2*k*(h/r)**2, so k = 2.25*K per omega.
+    LAMMPS sums all three omega angles when its ``all`` flag is nonzero; the caller
+    then writes three impropers (see ``harmonic_improper_atoms``).
+    """
+    if not (
+        abs(c0 - 1.0) <= tolerance
+        and abs(c1 + 1.0) <= tolerance
+        and abs(c2) <= tolerance
+    ):
+        raise ValueError(
+            "Unsupported Fourier improper coefficients: only the UFF form "
+            "C0=1, C1=-1, C2=0 has a harmonic mapping, got "
+            f"C0={c0:g}, C1={c1:g}, C2={c2:g}."
+        )
+    return 0.0, 2.25 * k * KCAL_TO_KJ
+
+
+def harmonic_improper_atoms(i, j, k, m, all_angles):
+    """Return the GROMACS impropers that replace one LAMMPS Fourier improper.
+
+    With ``all_angles`` the outer atoms are permuted cyclically, so that all three
+    contribute equally.  A single improper with the summed constant has the same
+    small-angle energy but much larger force errors when bond lengths differ.
+    """
+    if all_angles:
+        return [(i, j, k, m), (i, k, m, j), (i, m, j, k)]
+    return [(i, j, k, m)]
 
 
 def combine_pair_lj_parameters(first, second, comb_rule):
     """Return explicit GROMACS sigma/epsilon pair parameters."""
     sigma_i, epsilon_i = first
     sigma_j, epsilon_j = second
-    if comb_rule == 3:
-        return (0.5 * (sigma_i + sigma_j), (epsilon_i * epsilon_j) ** 0.5)
     if comb_rule == 2:
+        return (0.5 * (sigma_i + sigma_j), (epsilon_i * epsilon_j) ** 0.5)
+    if comb_rule == 3:
         c6_i = 4.0 * epsilon_i * sigma_i ** 6
         c12_i = 4.0 * epsilon_i * sigma_i ** 12
         c6_j = 4.0 * epsilon_j * sigma_j ** 6
@@ -646,7 +789,7 @@ def combine_pair_lj_parameters(first, second, comb_rule):
     raise ValueError(f"Unsupported combination rule for explicit pairs: {comb_rule}")
 
 
-def validate_dihedral_coeffs(section_lines, dihedral_funct=1):
+def validate_dihedral_coeffs(section_lines, dihedral_funct=1, style=None):
     """Validate Dihedral Coeffs lines based on dihedral_funct parameter.
     
     If dihedral_funct=3: expects OPLS format (id k1 k2 k3 k4)
@@ -681,8 +824,11 @@ def validate_dihedral_coeffs(section_lines, dihedral_funct=1):
             if not s or s.startswith("#"):
                 continue
             parts = s.split()
-            if len(parts) == 5 and not parts[1].lstrip("+-").isdigit():
+            row_style = dihedral_row_style(parts, style)
+            if row_style == "charmm":
                 try:
+                    if len(parts) != 5:
+                        raise ValueError
                     int(parts[0])
                     float(parts[1])
                     int(parts[2])
@@ -691,8 +837,10 @@ def validate_dihedral_coeffs(section_lines, dihedral_funct=1):
                 except ValueError:
                     errors.append(f"Dihedral Coeffs line {i}: invalid CHARMM form (id K n d weight): '{s}'")
                 continue
-            if len(parts) == 4:
+            if row_style == "harmonic":
                 try:
+                    if len(parts) != 4:
+                        raise ValueError
                     int(parts[0])
                     float(parts[1])
                     int(parts[2])
@@ -750,8 +898,9 @@ def validate_improper_coeffs(section_lines):
                 int(parts[2])
                 int(parts[3])
             else:
-                for value in parts[1:]:
+                for value in parts[1:5]:
                     float(value)
+                int(parts[5])
         except ValueError:
             errors.append(f"Improper Coeffs line {i}: non-numeric coefficient: '{s}'")
     return errors if errors else True
@@ -1010,6 +1159,16 @@ def write_sorted_lammps_data_copy(infile, preview_lines=3):
     return outpath
 
 
+def _include_path(target, topol_outfile):
+    """Return ``target`` as GROMACS resolves it: relative to the .top file."""
+    topol_dir = os.path.dirname(os.path.abspath(topol_outfile))
+    try:
+        path = os.path.relpath(os.path.abspath(target), topol_dir)
+    except ValueError:  # different drives on Windows
+        path = os.path.abspath(target)
+    return path.replace(os.sep, "/")
+
+
 # ============================================================================
 # MAIN CONVERSION FUNCTION
 # ============================================================================
@@ -1028,7 +1187,9 @@ def build_gromacs_itps_and_gro_from_lammps(
     system_name="SYSTEM",
     molecule_name="MOL",
     nrexcl=3,
-    defaults=(1, 2, "yes", 0.5, 0.8333),  # comb-rule 2 = arithmetic mixing (matches LAMMPS mix arithmetic)
+    # Required: (nbfunc, comb-rule, gen-pairs, fudgeLJ, fudgeQQ), for example
+    # forcefield_profile_defaults("amber"). Must match pair_modify mix and special_bonds.
+    defaults=None,
     # Residue layout: residue_block_sizes and residue_block_names are required.
     # Each defines a block of atoms (e.g. sizes=(73, 31), names=("PVA", "GLU")).
     # residue_block_counts is required and compactly repeats each definition before assignment.
@@ -1036,8 +1197,8 @@ def build_gromacs_itps_and_gro_from_lammps(
     residue_block_names=None,
     residue_block_counts=None,
     # Function types for bonded interactions (GROMACS funct column)
-    bond_funct=1,      # 1=harmonic, 2=G96, 3=Morse, etc.
-    angle_funct=1,     # 1=harmonic, 5=Urey-Bradley, etc.
+    bond_funct=1,      # only 1 (harmonic) is supported
+    angle_funct=1,     # only 1; Fourier angles use function 2 automatically
     dihedral_funct=1,  # 1=proper, 3=Ryckaert-Bellemans, 9=multi, etc.
     improper_funct=4,  # 2=harmonic, 4=periodic
     pairs_funct=1,     # 1=LJ-14, 2=explicit per-pair Coulomb/LJ
@@ -1060,8 +1221,23 @@ def build_gromacs_itps_and_gro_from_lammps(
 
     logger.info(f"Reading LAMMPS data file: {infile}")
 
+    if defaults is None:
+        raise ValueError(
+            "defaults is required: the data file does not store the LJ mixing rule or "
+            "1-4 scaling. Pass forcefield_profile_defaults(<profile>)."
+        )
     if pairs_method not in ("bfs", "networkx"):
         raise ValueError("pairs_method must be 'bfs' or 'networkx'")
+    if bond_funct != 1:
+        raise ValueError(
+            "--bond-funct only supports 1 (harmonic): LAMMPS harmonic constants are "
+            "not valid for other GROMACS bond functions."
+        )
+    if angle_funct != 1:
+        raise ValueError(
+            "--angle-funct is only supported for the default harmonic angle "
+            "mapping (1); Fourier angles select exact GROMACS function 2 automatically."
+        )
 
     if write_sorted_infile_copy:
         sorted_infile = write_sorted_lammps_data_copy(infile)
@@ -1080,7 +1256,9 @@ def build_gromacs_itps_and_gro_from_lammps(
     
     # Validate header and box dimensions
     validate_header_box(lines)
-    
+    validate_header_settings(lines)
+    style_labels = validate_style_labels(lines, dihedral_funct)
+
     # Validate section formats
     masses_validation = validate_section_format(lines, "Masses", 2)
     if masses_validation is not True:
@@ -1103,7 +1281,9 @@ def build_gromacs_itps_and_gro_from_lammps(
     if anglec_validation is not True:
         raise ValueError(f"Angle Coeffs validation failed:\n" + "\n".join(anglec_validation))
 
-    dihc_validation = validate_dihedral_coeffs(read_section(lines, "Dihedral Coeffs"), dihedral_funct)
+    dihc_validation = validate_dihedral_coeffs(
+        read_section(lines, "Dihedral Coeffs"), dihedral_funct, style_labels.get("Dihedral Coeffs")
+    )
     if dihc_validation is not True:
         raise ValueError(f"Dihedral Coeffs validation failed:\n" + "\n".join(dihc_validation))
 
@@ -1259,14 +1439,10 @@ def build_gromacs_itps_and_gro_from_lammps(
         if len(t) == 3:
             anglecoeff[atype] = (1, float(t[2]), float(t[1]) * KCAL_TO_KJ * 2)
         elif len(t) == 5:
-            fitted_k, fitted_theta = fit_fourier_to_gromos(
+            exact_k, exact_theta = fourier_to_gromos_exact(
                 float(t[1]), float(t[2]), float(t[3]), float(t[4])
             )
-            logger.warning(
-                "Angle type %s uses LAMMPS Fourier coefficients; fitting to GROMACS harmonic angle parameters.",
-                atype,
-            )
-            anglecoeff[atype] = (2, fitted_theta, fitted_k)
+            anglecoeff[atype] = (2, exact_theta, exact_k)
         else:
             raise ValueError(f"Unsupported Angle Coeffs format for type {atype}: {s}")
 
@@ -1292,7 +1468,8 @@ def build_gromacs_itps_and_gro_from_lammps(
         for s in iter_data_lines(dihc_l):
             t = s.split()
             dtype = int(t[0])
-            if len(t) == 5 and not t[1].lstrip("+-").isdigit():
+            row_style = dihedral_row_style(t, style_labels.get("Dihedral Coeffs"))
+            if row_style == "charmm":
                 k = float(t[1]) * KCAL_TO_KJ
                 mult = int(t[2])
                 phi = float(t[3])
@@ -1304,7 +1481,7 @@ def build_gromacs_itps_and_gro_from_lammps(
                     )
                 dihcoeff[dtype] = [(phi, k, mult)]
                 continue
-            if len(t) == 4:
+            if row_style == "harmonic":
                 k = float(t[1]) * KCAL_TO_KJ
                 d = int(t[2])
                 mult = int(t[3])
@@ -1326,7 +1503,7 @@ def build_gromacs_itps_and_gro_from_lammps(
                 i += 3
             dihcoeff[dtype] = terms
 
-    # Improper coeffs: CVFF periodic tuple or fitted Fourier harmonic tuple.
+    # Improper coeffs: CVFF periodic tuple or validated Fourier harmonic tuple.
     impropercoeff = {}
     for s in iter_data_lines(improperc_l):
         t = s.split()
@@ -1338,14 +1515,10 @@ def build_gromacs_itps_and_gro_from_lammps(
             phi_s = 0.0 if d > 0 else 180.0
             impropercoeff[itype] = ("periodic", phi_s, k, n)
         elif len(t) == 6:
-            fitted_k, fitted_phi = fit_fourier_to_gromos(
+            harmonic_phi, harmonic_k = fourier_improper_to_harmonic(
                 float(t[1]), float(t[2]), float(t[3]), float(t[4])
             )
-            logger.warning(
-                "Improper type %s uses LAMMPS Fourier coefficients; fitting to GROMACS harmonic improper parameters.",
-                itype,
-            )
-            impropercoeff[itype] = ("gromos", fitted_phi, fitted_k, None)
+            impropercoeff[itype] = ("fourier_harmonic", harmonic_phi, harmonic_k, int(t[5]))
         else:
             raise ValueError(f"Unsupported Improper Coeffs format for type {itype}: {s}")
 
@@ -1472,6 +1645,7 @@ def build_gromacs_itps_and_gro_from_lammps(
             sigma, epsilon = combine_pair_lj_parameters(
                 paircoeff[type_i], paircoeff[type_j], comb_rule
             )
+            epsilon *= defaults[3]
             mol_lines.append(
                 f"{i:5d} {j:5d} 2 {qq_scale:.6f} {charge_i:.6f} {charge_j:.6f} "
                 f"{sigma:.6f} {epsilon:.6f}\n"
@@ -1514,12 +1688,16 @@ def build_gromacs_itps_and_gro_from_lammps(
         for s in iter_data_lines(impropers_l):
             t = s.split()
             it, i, j, k, m = int(t[1]), int(t[2]), int(t[3]), int(t[4]), int(t[5])
-            improper_kind, phi_s, ki, mult = impropercoeff[it]
-            if improper_kind == "gromos":
-                mol_lines.append(
-                    f"{i:5d} {j:5d} {k:5d} {m:5d} 2 {phi_s:.6f} {ki:.6f} ; improper type {it} (fitted Fourier)\n"
-                )
+            improper_data = impropercoeff[it]
+            improper_kind = improper_data[0]
+            if improper_kind == "fourier_harmonic":
+                _, phi_s, ki, all_angles = improper_data
+                for a, b, c, d in harmonic_improper_atoms(i, j, k, m, all_angles):
+                    mol_lines.append(
+                        f"{a:5d} {b:5d} {c:5d} {d:5d} 2 {phi_s:.6f} {ki:.6f} ; Fourier improper, small-angle harmonic, type {it}\n"
+                    )
             else:
+                _, phi_s, ki, mult = improper_data
                 mol_lines.append(
                     f"{i:5d} {j:5d} {k:5d} {m:5d} {improper_funct} {phi_s:.6f} {ki:.6f} {mult} ; improper type {it}\n"
                 )
@@ -1531,8 +1709,8 @@ def build_gromacs_itps_and_gro_from_lammps(
     # -------------------- topol.top --------------------
     with open(topol_outfile, "w") as f:
         f.write(f'; Topology generated by lammps_to_gro.py\n\n')
-        f.write(f'#include "{forcefield_outfile}"\n')
-        f.write(f'#include "{itp_outfile}"\n\n')
+        f.write(f'#include "{_include_path(forcefield_outfile, topol_outfile)}"\n')
+        f.write(f'#include "{_include_path(itp_outfile, topol_outfile)}"\n\n')
         f.write("[ system ]\n")
         f.write(f"{system_name}\n\n")
         f.write("[ molecules ]\n")
@@ -1580,11 +1758,11 @@ def parse_args(argv=None):
 Examples:
   # Direct script usage
   %(prog)s --infile data.aftercrosslink_coeff --molecule PVA_GLU_NETWORK --system wetting \\
-           --residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names PVA PVA GLU --pairs-method bfs
+           --residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names PVA PVA GLU --forcefield-profile amber
 
   # Subcommand-style (if wired into a parent CLI)
   lammps-to-gro --infile data.aftercrosslink_coeff --molecule PVA_GLU_NETWORK --system wetting \\
-                --residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names PVA PVA GLU --pairs-method bfs
+                --residue-sizes 73 73 31 --residue-counts 1 1 1 --residue-names PVA PVA GLU --forcefield-profile amber
         """
     )
 
@@ -1661,13 +1839,13 @@ Examples:
         "--bond-funct",
         type=int,
         default=1,
-        help="GROMACS bond function type: 1=harmonic, 2=G96, 3=Morse (default: 1)"
+        help="GROMACS bond function type; only 1 (harmonic) is supported (default: 1)"
     )
     parser.add_argument(
         "--angle-funct",
         type=int,
         default=1,
-        help="GROMACS angle function type: 1=harmonic, 5=Urey-Bradley (default: 1)"
+        help="GROMACS angle function override; only 1 is supported (default: 1)"
     )
     parser.add_argument(
         "--dihedral-funct",
@@ -1706,10 +1884,12 @@ Examples:
     parser.add_argument(
         "--forcefield-profile",
         choices=sorted(FORCEFIELD_PROFILES),
-        default="amber",
+        default=None,
         help=(
-            "Nonbonded compatibility profile for GROMACS [defaults]. "
-            "Parameters still come from the LAMMPS data file. (default: amber)"
+            "Required nonbonded profile for GROMACS [defaults]; must match pair_modify "
+            "mix and special_bonds in the LAMMPS input. "
+            "Choices include amber, glycam, opls, oplsua, uff, and interface. "
+            "Parameters still come from the LAMMPS data file."
         ),
     )
 
@@ -1756,10 +1936,21 @@ def main(argv=None):
     residue_sizes = tuple(args.residue_sizes) if args.residue_sizes else None
     residue_names = tuple(args.residue_names) if args.residue_names else None
     residue_counts = tuple(args.residue_counts) if args.residue_counts else None
-    profile = args.comb_rule if args.comb_rule is not None else args.forcefield_profile
-    defaults = forcefield_profile_defaults(profile)
-
     try:
+        if args.comb_rule is not None and args.forcefield_profile is not None:
+            raise ValueError(
+                "--comb-rule cannot be combined with --forcefield-profile; "
+                "select one named profile instead."
+            )
+        profile = args.comb_rule or args.forcefield_profile
+        if profile is None:
+            raise ValueError(
+                "--forcefield-profile is required: the data file does not store the LJ "
+                "mixing rule or 1-4 scaling. Choose the profile that matches pair_modify "
+                f"mix and special_bonds in your LAMMPS input: {', '.join(FORCEFIELD_PROFILES)}."
+            )
+        defaults = forcefield_profile_defaults(profile)
+
         # Run conversion
         build_gromacs_itps_and_gro_from_lammps(
             infile=args.infile,

@@ -22,8 +22,9 @@ upstream authors and the sources cited in the original tutorials. The
 INTERFACE-FF source distribution is not bundled here; obtain it from the
 official source referenced by the case tutorial when regeneration is needed.
 
-The MOF-5 Fourier angle and improper coefficients are translated by a
-deterministic local fit to GROMACS function 2 (the GROMOS cosine form). This
-supports topology generation and GROMACS parser validation, but is not an
-exact symbolic equivalence to the original Fourier potentials; compare
-energies before production use.
+The MOF-5 Fourier angles are converted exactly to GROMACS function 2 (the GROMOS
+cosine form). The Fourier impropers use a small-angle harmonic approximation;
+compare energies before production use.
+
+`mof5_single_point.*` and `silica_single_point.*` are not upstream files. They
+were added here for the single-point comparisons in the root README.

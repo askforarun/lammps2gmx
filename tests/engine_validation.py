@@ -1,0 +1,257 @@
+"""Run the repository's LAMMPS/GROMACS single-point comparisons.
+
+Energies use the converter's normal output.  Forces are compared in a second run
+whose LAMMPS coordinates are first rounded to 0.001 Angstrom, the precision of the
+.gro file, so that both engines evaluate identical positions.
+
+Every case uses the input files shipped in the repository, copied to a
+temporary directory so that no generated files are left behind.
+
+    LAMMPS_EXE=/path/to/lmp python3 tests/engine_validation.py
+
+``LAMMPS_EXE`` and ``GMX_EXE`` override the executables; otherwise ``lmp`` and
+``gmx`` are looked up on PATH.  LAMMPS needs the MOLECULE, EXTRA-MOLECULE and
+KSPACE packages.
+"""
+
+import math
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Optional, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+import lammps_to_gro  # noqa: E402
+
+KCAL_TO_KJ = lammps_to_gro.KCAL_TO_KJ
+FORCE_TO_GROMACS = KCAL_TO_KJ * 10.0  # kcal/mol/Angstrom -> kJ/mol/nm
+COMPONENTS = ("Bond", "Angle", "Dihedral", "Improper", "LJ", "Coulomb", "Potential")
+
+LAMMPS_TERMS = {
+    "E_bond": "Bond", "E_angle": "Angle", "E_dihed": "Dihedral", "E_impro": "Improper",
+    "E_vdwl": "LJ", "E_coul": "Coulomb", "E_long": "Coulomb", "PotEng": "Potential",
+}
+GROMACS_TERMS = {
+    "Bond": "Bond", "Angle": "Angle", "G96Angle": "Angle",
+    "Proper Dih.": "Dihedral", "Ryckaert-Bell.": "Dihedral",
+    "Improper Dih.": "Improper", "Per. Imp. Dih.": "Improper",
+    "LJ-14": "LJ", "LJ (SR)": "LJ",
+    "Coulomb-14": "Coulomb", "Coulomb (SR)": "Coulomb", "Coul. recip.": "Coulomb",
+    "Potential": "Potential",
+}
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    data: str
+    lammps_input: str
+    mdp: str
+    profile: str
+    residues: Tuple[int, int, str]  # size, count, name
+    dihedral_funct: int = 1
+    pairs_funct: int = 1
+    distort: float = 0.0  # maximum random displacement per axis, Angstrom
+    improper_all: Optional[int] = None  # override the LAMMPS improper "all" flag
+
+
+ETHANOL = dict(data="multi_ethanol_data.lammps", mdp="md.mdp", residues=(9, 10, "ETH"))
+PROFILES = "examples/forcefield_profiles/"
+MOF = "examples/upstream_lmp2gro/case1_mof5/"
+SILICA = "examples/upstream_lmp2gro/case2_silica_q4/"
+CELLULOSE = "examples/upstream_celluloseforge/glycam_ibeta_periodic/"
+
+MOF5 = Case("mof5", MOF + "data.MOF_5_opt_2x2x2", MOF + "mof5_single_point.in",
+            MOF + "mof5_single_point.mdp", "uff", (3392, 1, "MOF"))
+
+CASES = {case.name: case for case in (
+    Case("ethanol-amber", lammps_input="example_lammps_input.lmp", profile="amber", **ETHANOL),
+    Case("ethanol-uff", lammps_input=PROFILES + "uff_lammps.in", profile="uff", **ETHANOL),
+    Case("ethanol-interface", lammps_input=PROFILES + "interface_lammps.in",
+         profile="interface", **ETHANOL),
+    Case("ethanol-oplsua", lammps_input=PROFILES + "oplsua_lammps.in",
+         profile="oplsua", **ETHANOL),
+    Case("ethanol-oplsua-pairs2", lammps_input=PROFILES + "oplsua_lammps.in",
+         profile="oplsua", pairs_funct=2, **ETHANOL),
+    Case("benzene-opls", "data.benzene", "in.benzene", "md.mdp", "opls",
+         (12, 1, "BEN"), dihedral_funct=3),
+    MOF5,
+    replace(MOF5, name="mof5-distorted", distort=0.05),
+    replace(MOF5, name="mof5-distorted-all0", distort=0.05, improper_all=0),
+    Case("silica", SILICA + "replicated_Q4.data", SILICA + "silica_single_point.in",
+         SILICA + "silica_single_point.mdp", "interface", (14112, 1, "SIL")),
+    Case("cellulose", CELLULOSE + "system.data", CELLULOSE + "in.cellulose",
+         CELLULOSE + "cellulose_single_point.mdp", "glycam", (2016, 1, "CEL")),
+)}
+
+
+@dataclass(frozen=True)
+class Result:
+    reference: dict  # LAMMPS energy terms, kJ/mol
+    converted: dict  # GROMACS energy terms, kJ/mol
+    reference_forces: list  # LAMMPS force components, kJ/mol/nm
+    converted_forces: list  # GROMACS force components, kJ/mol/nm
+
+    def force_error(self):
+        """Return (RMS LAMMPS force, RMS difference, largest difference)."""
+        pairs = list(zip(self.reference_forces, self.converted_forces))
+        return (
+            math.sqrt(sum(a * a for a, _ in pairs) / len(pairs)),
+            math.sqrt(sum((a - b) ** 2 for a, b in pairs) / len(pairs)),
+            max(abs(a - b) for a, b in pairs),
+        )
+
+
+def find_engines():
+    """Return (lammps, gmx) executables, with None for any that is missing."""
+    lammps = shutil.which(os.path.expanduser(os.environ.get("LAMMPS_EXE", "lmp")))
+    gmx = shutil.which(os.path.expanduser(os.environ.get("GMX_EXE", "gmx")))
+    return lammps, gmx
+
+
+def _run(command, cwd, stdin=None):
+    result = subprocess.run(
+        [str(part) for part in command], cwd=cwd, input=stdin, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"{command[0]} failed:\n{(result.stdout + result.stderr)[-3000:]}")
+    return result.stdout
+
+
+def _edit_data(path, distort, improper_all, rounded):
+    """Displace or round atoms and/or override the Fourier improper ``all`` flag."""
+    rng = random.Random(1)
+    section = None
+    output = []
+    for line in path.read_text().splitlines():
+        fields = line.split("#", 1)[0].split()
+        if fields and fields[0][0].isalpha():
+            section = " ".join(fields)
+        elif fields and section == "Atoms" and (distort or rounded):
+            moved = [f"{float(v) + rng.uniform(-distort, distort):.{3 if rounded else 8}f}" for v in fields[4:7]]
+            line = " ".join(fields[:4] + moved + fields[7:])
+        elif fields and section == "Improper Coeffs" and improper_all is not None:
+            line = " ".join(fields[:5] + [str(improper_all)])
+        output.append(line)
+    path.write_text("\n".join(output) + "\n")
+
+
+def _collect(pairs, mapping, scale=1.0):
+    energies = dict.fromkeys(COMPONENTS, 0.0)
+    for name, value in pairs:
+        if name in mapping:
+            energies[mapping[name]] += float(value) * scale
+    return energies
+
+
+def _run_lammps(executable, input_path):
+    """Return LAMMPS energies and forces in GROMACS units."""
+    script = input_path.read_text()
+    dump = "run 0\nwrite_dump all custom forces.dump id fx fy fz modify sort id format float %.10g"
+    script, count = re.subn(r"^run 0$", dump, script, flags=re.MULTILINE)
+    if count != 1:
+        raise RuntimeError(f"{input_path.name} must contain exactly one 'run 0'")
+    input_path.write_text(script)
+    lines = _run([executable, "-in", input_path.name, "-log", "none"],
+                 input_path.parent).splitlines()
+    row = next(i for i, line in enumerate(lines) if "PotEng" in line.split())
+    energies = _collect(zip(lines[row].split(), lines[row + 1].split()),
+                        LAMMPS_TERMS, KCAL_TO_KJ)
+    rows = (input_path.parent / "forces.dump").read_text().splitlines()[9:]
+    forces = [float(v) * FORCE_TO_GROMACS for line in rows for v in line.split()[1:4]]
+    return energies, forces
+
+
+def run_gromacs(executable, mdp, cwd, coordinates="system.gro"):
+    """Return GROMACS energies and forces for ``topol.top`` in ``cwd``."""
+    # One CPU thread keeps results repeatable.  Mixed-precision GROMACS sums the
+    # large, cancelling Coulomb terms of the silica case differently for each
+    # thread count, which moves its total by about 0.01%.
+    settings = [line for line in mdp.read_text().splitlines() if not line.startswith("nstfout")]
+    (cwd / "sp.mdp").write_text("\n".join(settings + ["nstfout = 1"]) + "\n")
+    _run([executable, "grompp", "-f", "sp.mdp", "-c", coordinates, "-p", "topol.top",
+          "-o", "sp.tpr", "-maxwarn", "5"], cwd)
+    _run([executable, "mdrun", "-s", "sp.tpr", "-deffnm", "sp", "-nsteps", "0",
+          "-ntmpi", "1", "-ntomp", "1", "-nb", "cpu"], cwd)
+    _run([executable, "energy", "-f", "sp.edr", "-o", "sp.xvg", "-dp"], cwd,
+         stdin=" ".join(str(i) for i in range(1, 21)) + "\n\n")
+    text = (cwd / "sp.xvg").read_text()
+    names = re.findall(r'^@ s\d+ legend "(.*)"', text, re.MULTILINE)
+    values = [line for line in text.splitlines() if line and line[0] not in "#@"][0].split()[1:]
+    dump = _run([executable, "dump", "-f", "sp.trr"], cwd)
+    forces = [float(v) for row in re.findall(r"^\s+f\[\s*\d+\]=\{(.*)\}", dump, re.MULTILINE)
+              for v in row.split(",")]
+    return _collect(zip(names, values), GROMACS_TERMS), forces
+
+
+def prepare_case(case, root, rounded=False):
+    """Copy the files of ``case`` below ``root`` and apply its data edits."""
+    for name in (case.data, case.lammps_input, case.mdp):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO_ROOT / name, root / name)
+    if case.distort or rounded or case.improper_all is not None:
+        _edit_data(root / case.data, case.distort, case.improper_all, rounded)
+
+
+def convert_case(case, root):
+    """Convert the prepared data file and return the output directory."""
+    out = root / "gromacs"
+    out.mkdir()
+    size, count, name = case.residues
+    lammps_to_gro.build_gromacs_itps_and_gro_from_lammps(
+        infile=str(root / case.data),
+        forcefield_outfile=str(out / "forcefield.itp"),
+        itp_outfile=str(out / "molecule.itp"),
+        topol_outfile=str(out / "topol.top"),
+        gro_outfile=str(out / "system.gro"),
+        defaults=lammps_to_gro.forcefield_profile_defaults(case.profile),
+        residue_block_sizes=(size,), residue_block_counts=(count,),
+        residue_block_names=(name,),
+        dihedral_funct=case.dihedral_funct, pairs_funct=case.pairs_funct,
+        write_sorted_infile_copy=False,
+    )
+    return out
+
+
+def run_case(case, lammps, gmx, rounded=False):
+    """Evaluate one case in both engines and return a ``Result``."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        prepare_case(case, root, rounded)
+        reference, reference_forces = _run_lammps(lammps, root / case.lammps_input)
+        converted, converted_forces = run_gromacs(gmx, root / case.mdp, convert_case(case, root))
+    if len(reference_forces) != len(converted_forces):
+        raise RuntimeError("LAMMPS and GROMACS returned different numbers of forces")
+    return Result(reference, converted, reference_forces, converted_forces)
+
+
+def main():
+    lammps, gmx = find_engines()
+    if not (lammps and gmx):
+        sys.exit("LAMMPS and GROMACS are both required; set LAMMPS_EXE and GMX_EXE.")
+    lammps_to_gro.logger.setLevel("ERROR")
+    for name in sys.argv[1:] or CASES:
+        result = run_case(CASES[name], lammps, gmx)
+        print(f"\n### {name} (kJ/mol)\n")
+        print("| Term | LAMMPS | GROMACS | Difference | Relative |")
+        print("|------|-------:|--------:|-----------:|---------:|")
+        for term in COMPONENTS:
+            a, b = result.reference[term], result.converted[term]
+            relative = f"{100 * (b - a) / abs(a):+.4f}%" if a else "n/a"
+            print(f"| {term} | {a:.4f} | {b:.4f} | {b - a:+.4f} | {relative} |")
+        rms, error, largest = run_case(CASES[name], lammps, gmx, rounded=True).force_error()
+        print(f"\nForces (kJ/mol/nm): LAMMPS RMS {rms:.4f}, RMS difference {error:.4f} "
+              f"({100 * error / rms:.4f}%), largest component difference {largest:.4f}")
+
+
+if __name__ == "__main__":
+    main()
