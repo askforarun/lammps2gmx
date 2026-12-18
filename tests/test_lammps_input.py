@@ -1,5 +1,6 @@
 """Tests for reading a LAMMPS input script and checking the nonbonded options."""
 
+import os
 import sys
 import tempfile
 import unittest
@@ -61,6 +62,58 @@ class LammpsInputTests(unittest.TestCase):
         (self.root / "settings").write_text("pair_modify mix arithmetic\nspecial_bonds amber\n")
         self.assertEqual(self.factors("include settings\n"), ("arithmetic", 0.5, 5 / 6))
 
+    def test_lines_are_split_as_in_lammps(self):
+        for text, expected in (
+            ('special_bonds "amber"', ("geometric", 0.5, 5 / 6)),
+            ("special_bonds 'amber' # comment", ("geometric", 0.5, 5 / 6)),
+            ('"special_bonds" """amber"""', ("geometric", 0.5, 5 / 6)),
+            ("pair_modify mix arith&\nmetic", ("arithmetic", 0.0, 0.0)),
+            ("special_bonds amber # note &\npair_modify mix arithmetic", ("geometric", 0.5, 5 / 6)),
+            ('print "a # b"\nprint """\nspecial_bonds amber\n"""', ("geometric", 0.0, 0.0)),
+            ("pair_modify shift yes nofdotr mix arithmetic", ("arithmetic", 0.0, 0.0)),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.factors(text + "\n"), expected)
+
+    def test_includes_are_relative_to_the_main_script_or_working_directory(self):
+        (self.root / "parts").mkdir()
+        (self.root / "parts" / "a").write_text("include parts/b\n")
+        (self.root / "parts" / "b").write_text("special_bonds amber\n")
+        self.assertEqual(self.factors("include parts/a\n")[1], 0.5)
+        with self.assertRaisesRegex(ValueError, "Cannot find 'none'"):
+            self.factors("include none\n")
+
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "settings").write_text("special_bonds amber\n")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(elsewhere)
+        self.assertEqual(self.factors("include settings\n")[1], 0.5)
+        (self.root / "settings").write_text("special_bonds charmm\n")
+        with self.assertRaisesRegex(ValueError, "two places"):
+            self.factors("include settings\n")
+
+    def test_plain_lj_cut_is_refused_for_charged_atoms(self):
+        ethanol = engine_validation.ETHANOL_AMBER
+        script = self.root / "in.lj"
+        text = "units real\npair_style {} 9\npair_modify mix arithmetic\nspecial_bonds amber\n"
+        script.write_text(text.format("lj/cut"))
+        with self.assertRaisesRegex(ValueError, "ignores charges"):
+            self.convert(ethanol, lammps_input=str(script))
+        report = lammps_to_gro.inspect_lammps_data(REPO_ROOT / ethanol.data, lammps_input=script)
+        self.assertFalse(report["convertible"])
+        # These styles share their coefficients with the labelled lj/cut/coul/long.
+        for style in ("lj/cut/coul/cut", "lj/cut/coul/long"):
+            script.write_text(text.format(style))
+            self.convert(ethanol, lammps_input=str(script))
+
+        data = self.root / "data"
+        data.write_text((REPO_ROOT / ethanol.data).read_text().replace(
+            "Pair Coeffs # lj/cut/coul/long", "Pair Coeffs # lj/cut"))
+        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+            self.convert(ethanol, infile=str(data), lammps_input=None)
+        self.assertIn("ignores charges", "\n".join(logs.output))
+
     def test_uncertain_or_unsupported_scripts_stop(self):
         for text, message in (
             ("pair_style lj/cut 9\n", "units 'lj'"),
@@ -71,6 +124,13 @@ class LammpsInputTests(unittest.TestCase):
             (HEAD + "pair_modify mix sixthpower\n", "sixthpower"),
             (HEAD + 'if "$x > 1" then "special_bonds amber"\n', "can change"),
             (HEAD + "run 0\nspecial_bonds amber\nrun 0\n", "between runs"),
+            (HEAD + "pair_modify mix\n", "unreadable"),
+            (HEAD + "pair_modify\n", "unreadable"),
+            (HEAD + "pair_modify pair lj/cut mix arithmetic\n", "Unsupported"),
+            ("units real\npair_modify mix arithmetic\n", "before pair_style"),
+            (HEAD + 'special_bonds "amber\n', "Cannot read"),
+            (HEAD + 'if "1 > 0" then "include other"\n', "can change"),
+            (HEAD + "${cmd} amber\n", "can change"),
             (HEAD + "read_restart a.restart\n", "can change"),
             (HEAD + "include ${file}\n", "Cannot follow"),
         ):

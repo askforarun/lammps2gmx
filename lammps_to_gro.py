@@ -1468,10 +1468,22 @@ def build_gromacs_itps_and_gro_from_lammps(
             "If this is rounding in the data file, raise --charge-tolerance."
         )
 
+    has_charges = any(atom[3] != 0.0 for atom in atoms)
     if script is not None:
-        validate_against_lammps_input(
-            script, defaults, pairs_fudge_qq, has_charges=any(atom[3] != 0.0 for atom in atoms)
-        )
+        validate_against_lammps_input(script, defaults, pairs_fudge_qq, has_charges)
+    if has_charges:
+        # LAMMPS ignores charges with plain lj/cut; the GROMACS topology keeps them.
+        script_style = script["styles"].get("Pair Coeffs") if script else None
+        if script_style == "lj/cut":
+            raise ValueError(
+                "The LAMMPS input uses pair_style lj/cut, which ignores charges, but the data "
+                "file has charged atoms, and GROMACS would include their interactions."
+            )
+        if script_style is None and style_labels.get("Pair Coeffs") == "lj/cut":
+            logger.warning(
+                "The data file has charged atoms, but its Pair Coeffs are labelled lj/cut, which "
+                "ignores charges in LAMMPS. GROMACS will include their Coulomb interactions."
+            )
 
     atoms.sort()
     n_atoms = len(atoms)
@@ -1878,25 +1890,108 @@ SPECIAL_BONDS_KEYWORDS = {
 FUDGE_TOLERANCE = 5.0e-4
 
 
-def _input_commands(path, parents=()):
+_QUOTED = r'"""(.*?)"""|"(?!"")([^"]*)"|\'([^\']*)\''
+_INPUT_WORD = re.compile(rf"(?:{_QUOTED})(?=\s|$)|([^\s\"\'#][^\s#]*)", re.DOTALL)
+PAIR_MODIFY_KEYWORDS = (
+    "mix", "shift", "table", "table/disp", "tabinner", "tabinner/disp", "tail", "compute",
+    "neigh/trim",
+)
+
+
+def _split_input_line(line):
+    """Split one logical line into words, with quotes and comments as in LAMMPS."""
+    words, position = [], 0
+    while True:
+        while position < len(line) and line[position].isspace():
+            position += 1
+        if position == len(line) or line[position] == "#":
+            return words
+        match = _INPUT_WORD.match(line, position)
+        if match is None:
+            raise ValueError(f"Cannot read this line of the LAMMPS input: {line.strip()}")
+        words.append(next(group for group in match.groups() if group is not None))
+        position = match.end()
+
+
+def _logical_lines(text):
+    """Join continued lines and triple-quoted blocks, as LAMMPS does."""
+    pending = ""
+    for line in text.splitlines():
+        pending += line.rstrip()
+        if pending.endswith("&"):
+            pending = pending[:-1]  # joined without a space
+        elif pending.count('"""') % 2:
+            pending += "\n"
+        else:
+            yield pending
+            pending = ""
+    if pending:
+        yield pending
+
+
+def _find_include(name, script_dir):
+    """Locate an included file.
+
+    LAMMPS resolves the name from its working directory, which is not recorded.  It is
+    normally the directory of the main script; otherwise the current one is tried.
+    """
+    found = []
+    for directory in (script_dir, os.getcwd()):
+        candidate = os.path.realpath(os.path.join(directory, name))
+        if os.path.isfile(candidate) and candidate not in found:
+            found.append(candidate)
+    if not found:
+        raise ValueError(
+            f"Cannot find '{name}', which the LAMMPS input includes. Run the converter in the "
+            "directory where LAMMPS was run."
+        )
+    if len(found) > 1:
+        raise ValueError(
+            f"The LAMMPS input includes '{name}', which exists in two places: {' and '.join(found)}. "
+            "Run the converter in the directory of the LAMMPS script."
+        )
+    return found[0]
+
+
+def _input_commands(path, script_dir=None, parents=()):
     """Yield the words of each LAMMPS command, following literal ``include`` lines."""
-    path = os.path.abspath(path)
+    path = os.path.realpath(path)
+    script_dir = script_dir or os.path.dirname(path)
     if path in parents:
         raise ValueError(f"The LAMMPS input includes itself: {path}")
     with open(path) as f:
         text = f.read()
-    for line in re.sub(r"&[ \t]*\n", " ", text).splitlines():
-        words = line.split("#", 1)[0].split()
+    for line in _logical_lines(text):
+        words = _split_input_line(line)
         if not words:
             continue
         if words[0] == "include":
             if len(words) != 2 or "$" in words[1]:
                 raise ValueError(f"Cannot follow '{line.strip()}' in the LAMMPS input.")
             yield from _input_commands(
-                os.path.join(os.path.dirname(path), words[1].strip("\"'")), parents + (path,)
+                _find_include(words[1], script_dir), script_dir, parents + (path,)
             )
         else:
             yield words
+
+
+def _parse_pair_modify(words, mix):
+    """Return the mixing rule after a ``pair_modify`` command."""
+    i = 1
+    while i < len(words):
+        if words[i] == "nofdotr":
+            i += 1
+            continue
+        if words[i] not in PAIR_MODIFY_KEYWORDS or i + 1 >= len(words):
+            break
+        if words[i] == "mix":
+            mix = words[i + 1]
+            if mix not in ("geometric", "arithmetic", "sixthpower"):
+                break
+        i += 2
+    if i < len(words) or len(words) == 1:
+        raise ValueError(f"Unsupported or unreadable command '{' '.join(words)}' in the LAMMPS input.")
+    return mix
 
 
 def _parse_special_bonds(words):
@@ -1942,8 +2037,11 @@ def read_lammps_input(path):
     for words in _input_commands(path):
         command = words[0]
         if command in ("if", "run") and len(words) > 1 and any(
-            name in " ".join(words[1:]) for name in ("special_bonds", "pair_modify", "_style")
-        ) or command in ("clear", "read_restart", "jump"):
+            name in " ".join(words[1:]) for name in (
+                "special_bonds", "pair_modify", "_style", "include", "units", "clear",
+                "read_restart", "jump",
+            )
+        ) or command in ("clear", "read_restart", "jump", "partition") or "$" in command:
             raise ValueError(
                 f"Cannot check the LAMMPS input: '{' '.join(words)}' can change its settings."
             )
@@ -1961,8 +2059,10 @@ def read_lammps_input(path):
             styles[STYLE_COMMANDS[command]] = style
             if command == "pair_style" and style != pair_style:
                 pair_style, mix = style, "geometric"  # a new style resets pair_modify
-        elif command == "pair_modify" and "mix" in words[:-1]:
-            mix = words[words.index("mix") + 1]
+        elif command == "pair_modify":
+            if pair_style is None:
+                raise ValueError("The LAMMPS input has pair_modify before pair_style.")
+            mix = _parse_pair_modify(words, mix)
         elif command == "special_bonds":
             special = _parse_special_bonds(words)
         elif command in ("run", "minimize", "rerun"):
@@ -2013,7 +2113,8 @@ def _merge_styles(labels, script_styles):
                 f"Unsupported LAMMPS style '{style}' for '{key}' in the LAMMPS input. "
                 f"Supported: {', '.join(SUPPORTED_STYLES[key])}."
             )
-        # Pair styles may differ: the supported ones share the same coefficients.
+        # Pair styles may differ: the supported ones share the same coefficients.  The
+        # conversion separately rejects lj/cut for charged systems.
         if label is not None and label != style and key != "Pair Coeffs":
             raise ValueError(
                 f"The data file labels '{key}' as '{label}', but the LAMMPS input uses '{style}'."

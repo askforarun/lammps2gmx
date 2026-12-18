@@ -244,7 +244,9 @@ Add `--lammps-input in.lammps` to check the choice. The conversion then stops if
 mixing rule, 1-4 factors, units or styles in the script do not match, and names the profile
 that does. It also uses the script's styles for unlabelled sections. It stops if
 it cannot determine the settings, for example when `special_bonds` uses a variable or changes
-between runs. Coefficients set in the script are not read; they produce a warning.
+between runs. A script with plain `lj/cut` is refused if the atoms are charged, because
+LAMMPS then ignores the charges. Included files are looked up from the directory of the script,
+then the current directory. Coefficients set in the script are not read; they produce a warning.
 
 The converter writes every graph-derived 1-4 interaction explicitly in the
 GROMACS `[ pairs ]` section with function 1 (`LJ-14`). The profile's
