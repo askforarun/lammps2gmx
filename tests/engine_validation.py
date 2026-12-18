@@ -61,6 +61,12 @@ class Case:
     pairs_funct: int = 1
     distort: float = 0.0  # maximum random displacement per axis, Angstrom
     improper_all: Optional[int] = None  # override the LAMMPS improper "all" flag
+    # Replacement coefficients: (section, LAMMPS style, rows without the type ID).
+    # The rows are assigned to the types in turn.
+    coeffs: tuple = ()
+    # Round the LAMMPS coordinates for the energies too.  Otherwise a charged pair can
+    # cross the plain cutoff in one engine only, which changes the Coulomb energy.
+    rounded: bool = False
 
 
 ETHANOL = dict(data="multi_ethanol_data.lammps", mdp="md.mdp", residues=(9, 10, "ETH"))
@@ -72,8 +78,20 @@ CELLULOSE = "examples/upstream_celluloseforge/glycam_ibeta_periodic/"
 MOF5 = Case("mof5", MOF + "data.MOF_5_opt_2x2x2", MOF + "mof5_single_point.in",
             MOF + "mof5_single_point.mdp", "uff", (3392, 1, "MOF"))
 
+# Arbitrary coefficients with mixed signs and phases.  The shipped files use only a
+# few of these terms, so errors in the others would not show up.
+OPLS_ROWS = ("1.3 -2.1 0.7 0.9", "-0.8 1.7 -1.9 -0.6", "2.2 0.4 1.1 -1.5")
+CVFF_ROWS = ("8.5 1 2", "6.2 -1 2", "9.1 1 3", "7.4 -1 1")
+FOURIER_ROWS = ("3 1.2 1 35.0 -0.9 2 180.0 1.6 3 -50.0", "2 -1.4 2 70.0 0.8 4 120.0")
+CHARMM_ROWS = ("1.7 2 180 0.0", "-1.1 3 60 0.0", "0.9 1 -35 0.0")
+HARMONIC_ROWS = ("1.5 1 2", "-0.7 -1 3", "2.1 1 1", "1.2 -1 4")
+ETHANOL_AMBER = Case("ethanol-amber", lammps_input="example_lammps_input.lmp",
+                     profile="amber", **ETHANOL)
+BENZENE = Case("benzene-opls", "data.benzene", "in.benzene", "md.mdp", "opls",
+               (12, 1, "BEN"), dihedral_funct=3)
+
 CASES = {case.name: case for case in (
-    Case("ethanol-amber", lammps_input="example_lammps_input.lmp", profile="amber", **ETHANOL),
+    ETHANOL_AMBER,
     Case("ethanol-uff", lammps_input=PROFILES + "uff_lammps.in", profile="uff", **ETHANOL),
     Case("ethanol-interface", lammps_input=PROFILES + "interface_lammps.in",
          profile="interface", **ETHANOL),
@@ -81,8 +99,16 @@ CASES = {case.name: case for case in (
          profile="oplsua", **ETHANOL),
     Case("ethanol-oplsua-pairs2", lammps_input=PROFILES + "oplsua_lammps.in",
          profile="oplsua", pairs_funct=2, **ETHANOL),
-    Case("benzene-opls", "data.benzene", "in.benzene", "md.mdp", "opls",
-         (12, 1, "BEN"), dihedral_funct=3),
+    BENZENE,
+    replace(BENZENE, name="benzene-opls-cvff-terms", distort=0.15, rounded=True,
+            coeffs=(("Dihedral Coeffs", "opls", OPLS_ROWS),
+                    ("Improper Coeffs", "cvff", CVFF_ROWS))),
+    replace(ETHANOL_AMBER, name="ethanol-fourier-terms", distort=0.15, rounded=True,
+            coeffs=(("Dihedral Coeffs", "fourier", FOURIER_ROWS),)),
+    replace(ETHANOL_AMBER, name="ethanol-charmm-terms", distort=0.15, rounded=True,
+            coeffs=(("Dihedral Coeffs", "charmm", CHARMM_ROWS),)),
+    replace(ETHANOL_AMBER, name="ethanol-harmonic-terms", distort=0.15, rounded=True,
+            coeffs=(("Dihedral Coeffs", "harmonic", HARMONIC_ROWS),)),
     MOF5,
     replace(MOF5, name="mof5-distorted", distort=0.05),
     replace(MOF5, name="mof5-distorted-all0", distort=0.05, improper_all=0),
@@ -153,6 +179,31 @@ def _collect(pairs, mapping, scale=1.0):
     return energies
 
 
+def _replace_coeffs(data_path, input_path, section, style, rows):
+    """Give every type in ``section`` one of ``rows`` and select ``style`` in LAMMPS."""
+    output, inside, count = [], False, 0
+    for line in data_path.read_text().splitlines():
+        fields = line.split("#", 1)[0].split()
+        if fields and not fields[0].lstrip("+-").isdigit():
+            inside = " ".join(fields) == section
+            if inside:
+                line = f"{section} # {style}"
+        elif fields and inside:
+            line = f"{fields[0]} {rows[count % len(rows)]}"
+            count += 1
+        output.append(line)
+    if count < len(rows):
+        raise RuntimeError(f"{data_path.name} has too few types to use every row")
+    data_path.write_text("\n".join(output) + "\n")
+
+    keyword = section.split()[0].lower() + "_style"
+    script, changed = re.subn(rf"(?m)^{keyword}\s+\S+", f"{keyword} {style}",
+                              input_path.read_text())
+    if changed != 1:
+        raise RuntimeError(f"{input_path.name} must contain exactly one {keyword}")
+    input_path.write_text(script)
+
+
 def _run_lammps(executable, input_path):
     """Return LAMMPS energies and forces in GROMACS units."""
     script = input_path.read_text()
@@ -195,11 +246,14 @@ def run_gromacs(executable, mdp, cwd, coordinates="system.gro"):
 
 def prepare_case(case, root, rounded=False):
     """Copy the files of ``case`` below ``root`` and apply its data edits."""
+    rounded = rounded or case.rounded
     for name in (case.data, case.lammps_input, case.mdp):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO_ROOT / name, root / name)
     if case.distort or rounded or case.improper_all is not None:
         _edit_data(root / case.data, case.distort, case.improper_all, rounded)
+    for section, style, rows in case.coeffs:
+        _replace_coeffs(root / case.data, root / case.lammps_input, section, style, rows)
 
 
 def convert_case(case, root):

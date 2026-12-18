@@ -20,7 +20,7 @@
 \begin{document}
 
 \begin{abstract}
-Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. We present \code{lammps2gmx}, an open-source Python workflow that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files and checks the result against LAMMPS. The user must select a nonbonded profile, and labeled unsupported styles, tilted boxes, non-\code{real} units, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, INTERFACE-FF silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.39\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.03\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. The same tests applied to two existing converters identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. The comparisons use single configurations and do not test dynamics.
+Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. We present \code{lammps2gmx}, an open-source Python workflow that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, INTERFACE-FF silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.39\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.03\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. The comparisons use single configurations and do not test dynamics.
 \end{abstract}
 
 \section{Introduction}
@@ -29,15 +29,15 @@ LAMMPS\cite{Thompson2022} and GROMACS\cite{Abraham2015} are widely used molecula
 
 Several tools address parts of this problem. InterMol converts between multiple engines, including LAMMPS and GROMACS.\cite{InterMolSoftware,Shirts2017} GRO2LAM converts GROMACS topologies to LAMMPS.\cite{GRO2LAM2019} The \code{lmp2gro} program converts LAMMPS data files to GROMACS, with an emphasis on periodic materials.\cite{Lmp2gro2026} \code{lammps2gmx} works in the same direction as \code{lmp2gro}. Its aims are to make the nonbonded conventions an explicit user choice, to stop on inputs known to be unsupported, and to supply energy and force comparisons that users can rerun.
 
-We describe the conversion, test it on a metal--organic framework, a silica surface, and a cellulose crystal, and apply the same tests to InterMol and \code{lmp2gro}.
+We describe the conversion, test it on a metal--organic framework, a silica surface, and a cellulose crystal, and compare energies from InterMol and energies and forces from \code{lmp2gro} with LAMMPS.
 
 \section{Methods}
 
 \subsection{Input domain}
 
-The input is a LAMMPS data file with embedded coefficients, \code{real} units, \code{atom\_style full}, and an orthogonal box. Supported forms are 12--6 Lennard-Jones and Coulomb interactions; harmonic bonds; harmonic and Fourier angles; harmonic, Fourier, CHARMM,\cite{LammpsCharmmDocs} and OPLS dihedrals; and CVFF and UFF-type Fourier impropers.
+The input is a LAMMPS data file with embedded coefficients, \code{real} units, \code{atom\_style full}, and an orthogonal box. Supported forms are 12--6 Lennard-Jones and Coulomb interactions; harmonic bonds; harmonic and Fourier angles; harmonic, Fourier, CHARMM (with zero weight),\cite{LammpsCharmmDocs} and OPLS dihedrals; and CVFF and UFF-type Fourier impropers.
 
-Conversion stops when a section label names an unsupported style, the box is tilted, the header states other units, or a coefficient row has an unsupported number of columns. Sections without a style label produce a warning that lists the styles assumed. Elements are inferred from atomic masses, and conversion stops when a mass is unknown or matches more than one element. Residues are assigned from user-supplied sizes, counts, and names. Atom names combine the element symbol with a number that restarts in each residue.
+Conversion stops when a section label names an unsupported style, the box is tilted, the header states other units, a coefficient row has an unsupported number of columns, or the number of entries in a section differs from the header. The system must contain bonds, angles, and dihedrals. Its net charge must be zero within $10^{-6}\,e$ unless the user sets a larger tolerance. Sections without a style label produce a warning that lists the styles assumed. Elements are inferred from atomic masses, and conversion stops when a mass is unknown or matches more than one element. Residues are assigned from user-supplied sizes, counts, and names. Atom names combine the element symbol with a number that restarts in each residue.
 
 \subsection{Nonbonded profiles}
 
@@ -75,7 +75,7 @@ is identical to the GROMACS cosine-harmonic angle (function 2), $\frac{1}{2}k(\c
 \begin{equation}
 k=4KC_2, \qquad \cos\theta_0=-\frac{C_1}{4C_2}.
 \end{equation}
-Coefficients that do not satisfy this condition are rejected.
+The condition is tested to $10^{-4}$ to allow for rounding in the data file; other coefficients are rejected.
 
 UFF Fourier impropers, $E=K(1-\cos\omega)$, are converted to a GROMACS harmonic improper, $E=\frac{1}{2}k\xi^2$, in the small-angle limit. If the central atom lies a height $h$ above the plane of three neighbors at equal bond length $r$, each out-of-plane angle is $\omega\approx 3h/r$ and the GROMACS improper angle is $\xi\approx 2h/r$. Equating energies gives $k=2.25K$ for each $\omega$ term. When LAMMPS sums all three terms, three GROMACS impropers are written, with the outer atoms permuted cyclically; otherwise one is written. The mapping is approximate for larger distortions and unequal bond lengths. Other Fourier impropers are rejected.
 
@@ -93,7 +93,7 @@ InterMol was tested on the cellulose, MOF-5, silica, ethanol, and benzene inputs
 
 \subsection{Energies}
 
-Total energies agree to 0.03\% or better (Table~\ref{tab:validation}); Table~\ref{tab:terms} gives the individual terms. The MOF-5 residual comes mainly from coordinate rounding: unrounded coordinates give 25741.4~\kj. In the distorted structure, the improper energy differs by 1.8\%, which reflects the small-angle approximation and the unequal bond lengths created by the displacements.
+Total energies agree to 0.03\% or better (Table~\ref{tab:validation}); Table~\ref{tab:terms} gives the individual terms. The MOF-5 residual comes mainly from coordinate rounding: unrounded coordinates give 25741.7~\kj. In the distorted structure, the improper energy differs by 1.8\%, which reflects the small-angle approximation and the unequal bond lengths created by the displacements.
 
 \begin{table}
 \caption{Cross-engine single-point energy comparisons.  Energies are in
@@ -159,7 +159,9 @@ Cellulose I$\beta$ / GLYCAM06j-1 & 1476.3 & 0.22 & 0.01\% & 1.1 \\
 \end{tabular}
 \end{table}
 
-An ethanol system was also evaluated with the AMBER, UFF, INTERFACE-FF, and OPLS-UA profiles, and benzene with OPLS dihedrals. RMS force differences were at most 0.015\%. The ethanol cases test mixing and 1--4 scaling only; their parameters are not taken from the named force fields.
+An ethanol system was also evaluated with the AMBER, UFF, INTERFACE-FF, and OPLS-UA profiles, and benzene with OPLS dihedrals. RMS force differences were at most 0.015\%. The total energy of benzene, which is only 34.7~\kj, differs by 0.04~\kj{} (0.12\%) because of coordinate rounding. The ethanol cases test mixing and 1--4 scaling only; their parameters are not taken from the named force fields.
+
+The fixtures use few of the supported dihedral and improper terms. Four further cases therefore assign arbitrary coefficients, with mixed signs and phases, to randomly distorted benzene and ethanol: OPLS dihedrals with CVFF impropers, and multi-term Fourier, CHARMM, and harmonic dihedrals. RMS force differences were at most 0.0011\%.
 
 \subsection{Comparison with existing converters}
 
@@ -248,11 +250,11 @@ These results apply to the stated commits and inputs.
 
 \section{Conclusions}
 
-\code{lammps2gmx} reproduced LAMMPS energies to 0.03\% or better for all fixtures and RMS forces to 0.4\% or better, including for a distorted UFF structure that tests the improper approximation. Applying the same tests to other converters showed that errors in prefactors and 1--4 conventions can pass \code{gmx grompp} without stopping it. Comparing energy terms and forces on a representative, preferably distorted, configuration is therefore advisable whichever converter is used.
+\code{lammps2gmx} reproduced LAMMPS energies to 0.03\% or better for the MOF-5, silica, and cellulose fixtures and RMS forces to 0.4\% or better, including for a distorted UFF structure that tests the improper approximation. Comparing other converters with LAMMPS showed that errors in prefactors and 1--4 conventions can pass \code{gmx grompp} without stopping it. Comparing energy terms and forces on a representative, preferably distorted, configuration is therefore advisable whichever converter is used.
 
 \section*{Data and Software Availability}
 
-\code{lammps2gmx} 0.2.0 is publicly available under the MIT license at \url{https://github.com/askforarun/lammps2gmx} and from PyPI at \url{https://pypi.org/project/lammps2gmx/}. The repository contains the input files, engine settings, and scripts for the \code{lammps2gmx} and \code{lmp2gro} comparisons; \code{lmp2gro} must be obtained separately. Third-party fixtures retain their own licenses, recorded in the repository. The tests, Tables~\ref{tab:validation}--\ref{tab:forces}, and the \code{lmp2gro} column of Table~\ref{tab:lmp2gro} are run with:
+\code{lammps2gmx} 0.2.1 is publicly available under the MIT license at \url{https://github.com/askforarun/lammps2gmx} and from PyPI at \url{https://pypi.org/project/lammps2gmx/}. The repository contains the input files, engine settings, and scripts for the \code{lammps2gmx} and \code{lmp2gro} comparisons, which are separate from the installed package; \code{lmp2gro} must be obtained separately. The InterMol comparison was run manually and is not scripted. Third-party fixtures retain their own licenses, recorded in the repository. The tests, Tables~\ref{tab:validation}--\ref{tab:forces}, and the \code{lmp2gro} column of Table~\ref{tab:lmp2gro} are run with:
 \begin{verbatim}
 export LAMMPS_EXE=/path/to/lmp
 python3 -m unittest discover -s tests -q
