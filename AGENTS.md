@@ -50,8 +50,8 @@ convertible, 4 conversion failed.
 
 The converter stops when it would otherwise change the model silently. Do not delete
 sections, edit coefficients, relabel styles, drop `--lammps-input` or raise
-`--charge-tolerance` just to make a file convert. Report the message to the user. Adding a missing style label is fine when the
-LAMMPS input script confirms the style.
+`--charge-tolerance` just to make a file convert. Report the message to the user. Adding a
+missing style label is fine when the LAMMPS input script confirms the style.
 
 ## Working on the code
 

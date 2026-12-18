@@ -20,7 +20,7 @@
 \begin{document}
 
 \begin{abstract}
-Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. This work presents \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, INTERFACE-FF silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.39\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.03\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. The comparisons use single configurations and do not test dynamics.
+Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. This work presents \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, which can be checked against the LAMMPS input script, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, INTERFACE-FF silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.39\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.03\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. The comparisons use single configurations and do not test dynamics.
 \end{abstract}
 
 \section{Introduction}
@@ -41,7 +41,7 @@ Conversion stops when a section label names an unsupported style, the box is til
 
 \subsection{Nonbonded profiles}
 
-Only the data file is read, so the mixing rule and 1--4 factors set in a LAMMPS input script must be supplied by the user. Each profile sets the GROMACS combination rule and 1--4 scaling (Table~\ref{tab:profiles}) for AMBER,\cite{Cornell1995} GLYCAM,\cite{Kirschner2008} OPLS,\cite{Jorgensen1996} OPLS-UA, UFF,\cite{Rappe1992} or INTERFACE-FF\cite{Heinz2013} models. A profile is required, and it must match the \code{pair\_modify mix} and \code{special\_bonds} settings of the source model.\cite{LammpsSpecialBondsDocs}
+The mixing rule and 1--4 factors are set in the LAMMPS input script, not in the data file, so the user must select them through a named profile. Each profile sets the GROMACS combination rule and 1--4 scaling (Table~\ref{tab:profiles}) for AMBER,\cite{Cornell1995} GLYCAM,\cite{Kirschner2008} OPLS,\cite{Jorgensen1996} OPLS-UA, UFF,\cite{Rappe1992} or INTERFACE-FF\cite{Heinz2013} models. A profile is required, and it must match the \code{pair\_modify mix} and \code{special\_bonds} settings of the source model.\cite{LammpsSpecialBondsDocs}
 
 \begin{table}
 \caption{Nonbonded settings written by each profile.}
@@ -64,6 +64,12 @@ Profile & Combination rule & \texttt{comb-rule} & \texttt{fudgeLJ} & \texttt{fud
 Three profiles need care. The \code{uff} profile keeps full 1--4 interactions. Its Lennard-Jones factor matches \code{cif2lammps},\cite{Cif2lammps} which generated the MOF-5 file, but for charged models that program sets the 1--4 Coulomb factor to zero, which must then be selected with \code{-{}-pairs-funct 2 -{}-pairs-fudge-qq 0}. The \code{interface} settings follow the silica fixture described below and should be checked against the source of any other INTERFACE-FF model. The \code{oplsua} profile uses the 1--4 factors of the united-atom OPLS parameters distributed with Tinker,\cite{TinkerOPLSUA} which include the OPLS peptide model.\cite{Jorgensen1988} These are 1/8 for Lennard-Jones and 1/2 for Coulomb interactions. Other united-atom OPLS models may use different factors, which users should confirm.
 
 The 1--4 pairs are derived from the bond graph and written to \code{[ pairs ]}. By default they use the profile's global factors. The converter can instead write function 2 records with explicit charges and Lennard-Jones parameters and one Coulomb factor.\cite{GromacsPairsDocs}
+
+\subsection{Input script check and machine-readable interface}
+
+A profile that does not match the source model still gives a topology that runs. If the LAMMPS input script is supplied with \code{-{}-lammps-input}, the converter reads its units, styles, \code{pair\_modify mix}, and \code{special\_bonds} settings, applying the LAMMPS defaults and reset rules. Conversion stops if they differ from the selected options, and the message names the matching profile when there is one. The 1--4 Coulomb factor is not compared for systems without charges. Styles in the script are also used for unlabeled sections. Conversion stops when the settings cannot be determined, for example because they use variables or change between runs. Coefficients set in the script are not read and produce a warning.
+
+For use by scripts and AI agents, \code{-{}-inspect} performs a trial conversion and reports in JSON whether the file converts, which profiles match the input script, and which residue sizes follow from the molecule IDs. It does not suggest a profile without an input script. The \code{-{}-json} option returns the result or error of a conversion in the same format, and the repository includes instructions for agents.
 
 \subsection{Bonded terms}
 
@@ -165,7 +171,7 @@ The fixtures use few of the supported dihedral and improper terms. Four further 
 
 \subsection{Comparison with existing converters}
 
-Table~\ref{tab:converters} summarizes the scope of the related tools. Reading the input script gives InterMol direct access to the mixing rule and 1--4 factors, which \code{lammps2gmx} must ask the user to supply.
+Table~\ref{tab:converters} summarizes the scope of the related tools. Reading the input script gives InterMol direct access to the mixing rule and 1--4 factors, whereas \code{lammps2gmx} requires the user to select them and can check the selection against the script.
 
 \begin{table}
 \small
@@ -181,7 +187,7 @@ file & Read from the input script \\
 GRO2LAM & GROMACS to LAMMPS & None (writes LAMMPS) & Read from the GROMACS topology \\
 \code{lmp2gro} & LAMMPS to GROMACS & Data file & Two alternatives written; user
 comments out one \\
-\code{lammps2gmx} & LAMMPS to GROMACS & Data file & Required named profile \\
+\code{lammps2gmx} & LAMMPS to GROMACS & Data file; input script optional & Required named profile, checked against the input script if given \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -239,7 +245,7 @@ These results apply to the stated commits and inputs.
 \subsection{Scope and limitations}
 
 \begin{enumerate}
-\item \textbf{Input script.} The converter cannot confirm that the profile matches the source input script, nor detect an unsupported style when its section has no style label.
+\item \textbf{Input script.} Without the LAMMPS input script, the converter cannot confirm that the profile matches the source model, nor detect an unsupported style when its section has no style label. With it, coefficients and other model changes made in the script are reported but not converted.
 \item \textbf{UFF impropers.} The harmonic mapping is approximate. For the distorted structure tested, the RMS force error was 0.10\% and the largest component error was 34~\forceunit; errors grow with distortion.
 \item \textbf{Element inference.} The command-line interface rejects masses outside its element table. This excludes united-atom CH$_2$ and CH$_3$ sites and several metals, including Na, Al, Ca, Fe, and Cu. The Python interface accepts explicit maps for elements in its table.
 \item \textbf{1--4 scaling.} One pair of factors applies to the whole system, so mixed AMBER and GLYCAM scaling is not supported.
@@ -254,7 +260,7 @@ These results apply to the stated commits and inputs.
 
 \section*{Data and Software Availability}
 
-\code{lammps2gmx} 0.2.1 is publicly available under the MIT license at \url{https://github.com/askforarun/lammps2gmx} and from PyPI at \url{https://pypi.org/project/lammps2gmx/}. The repository contains the input files, engine settings, and scripts for the \code{lammps2gmx} and \code{lmp2gro} comparisons, which are separate from the installed package; \code{lmp2gro} must be obtained separately. The InterMol comparison was run manually and is not scripted. Third-party fixtures retain their own licenses, recorded in the repository. The tests, Tables~\ref{tab:validation}--\ref{tab:forces}, and the \code{lmp2gro} column of Table~\ref{tab:lmp2gro} are run with:
+\code{lammps2gmx} 0.3.0 is publicly available under the MIT license at \url{https://github.com/askforarun/lammps2gmx} and from PyPI at \url{https://pypi.org/project/lammps2gmx/}. The repository contains the input files, engine settings, and scripts for the \code{lammps2gmx} and \code{lmp2gro} comparisons, which are separate from the installed package; \code{lmp2gro} must be obtained separately. The InterMol comparison was run manually and is not scripted. Third-party fixtures retain their own licenses, recorded in the repository. The tests, Tables~\ref{tab:validation}--\ref{tab:forces}, and the \code{lmp2gro} column of Table~\ref{tab:lmp2gro} are run with:
 \begin{verbatim}
 export LAMMPS_EXE=/path/to/lmp
 python3 -m unittest discover -s tests -q

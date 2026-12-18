@@ -24,6 +24,7 @@ cd lammps2gmx
 # (Example: 10 ethanol residues × 9 atoms each)
 python lammps_to_gro.py \
   --infile multi_ethanol_data.lammps \
+  --lammps-input example_lammps_input.lmp \
   --forcefield-profile amber \
   --residue-sizes 9 \
   --residue-counts 10 \
@@ -33,9 +34,31 @@ python lammps_to_gro.py \
 gmx grompp -f md.mdp -c system.gro -p topol.top -o md.tpr
 gmx mdrun -v -deffnm md
 ```
+
+`--lammps-input` is optional. It stops the conversion if the LAMMPS script does not match the
+selected profile.
+
+## Using with AI Agents and Scripts
+
+Inspect a file first. This prints JSON and writes no files:
+
+```bash
+python lammps_to_gro.py --infile multi_ethanol_data.lammps \
+  --lammps-input example_lammps_input.lmp --inspect
+```
+
+The output says whether the file converts and why not, which profiles match the LAMMPS
+script, and which residue sizes and counts follow the molecule IDs. Add `--json` to a
+conversion to get its result or error as one JSON object.
+
+[AGENTS.md](https://github.com/askforarun/lammps2gmx/blob/main/AGENTS.md) gives an agent the
+full procedure, including when to stop and ask. Without a LAMMPS script the profile cannot be
+determined, so an agent should ask rather than guess. These options need version 0.3.0 or later.
+
 ---
 
 ## Table of Contents
+- [Using with AI Agents and Scripts](#using-with-ai-agents-and-scripts)
 - [What This Tool Does](#what-this-tool-does)
 - [Force Field Mapping & Compatibility](#force-field-mapping--compatibility)
 - [Related Converter Comparison](#related-converter-comparison)
@@ -136,8 +159,8 @@ atom-ID  molecule-ID  atom-type  charge  x  y  z
 `Velocities` are not converted; the converter prints a warning.
 
 LAMMPS `write_data` adds these section labels. If a section has no label, the converter
-prints a warning with the style it assumes. It does not read the LAMMPS input script, so
-check those assumptions and the chosen profile yourself.
+prints a warning with the style it assumes. Use `--lammps-input` to check the styles and the
+profile against the LAMMPS input script, or check them yourself.
 
 **Example LAMMPS data file**
 ```
@@ -1015,7 +1038,7 @@ LAMMPS_EXE=/path/to/lmp python3 -m unittest discover -s tests -v
   url = {https://github.com/askforarun/lammps2gmx}
 }
 ```
-**Plain text** — Sridhar, Arun Srikanth. *lammps2gmx*. Version 0.2.1, 2026. https://github.com/askforarun/lammps2gmx
+**Plain text** — Sridhar, Arun Srikanth. *lammps2gmx*. Version 0.3.0, 2026. https://github.com/askforarun/lammps2gmx
 
 ---
 
