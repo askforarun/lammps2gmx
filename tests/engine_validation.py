@@ -9,6 +9,9 @@ temporary directory so that no generated files are left behind.
 
     LAMMPS_EXE=/path/to/lmp python3 tests/engine_validation.py
 
+The GROMACS energy is also evaluated without coordinate rounding, which shows how
+much of each difference comes from the .gro file.
+
 ``LAMMPS_EXE`` and ``GMX_EXE`` override the executables; otherwise ``lmp`` and
 ``gmx`` are looked up on PATH.  LAMMPS needs the MOLECULE, EXTRA-MOLECULE and
 KSPACE packages.
@@ -59,6 +62,8 @@ class Case:
     residues: Tuple[int, int, str]  # size, count, name
     dihedral_funct: int = 1
     pairs_funct: int = 1
+    pairs_fudge_qq: Optional[float] = None
+    special_bonds: Optional[str] = None  # override the LAMMPS setting
     distort: float = 0.0  # maximum random displacement per axis, Angstrom
     improper_all: Optional[int] = None  # override the LAMMPS improper "all" flag
     # Replacement coefficients: (section, LAMMPS style, rows without the type ID).
@@ -93,6 +98,10 @@ BENZENE = Case("benzene-opls", "data.benzene", "in.benzene", "md.mdp", "opls",
 CASES = {case.name: case for case in (
     ETHANOL_AMBER,
     Case("ethanol-uff", lammps_input=PROFILES + "uff_lammps.in", profile="uff", **ETHANOL),
+    # cif2lammps writes these weights for charged UFF models.
+    Case("ethanol-uff-no-coulomb14", lammps_input=PROFILES + "uff_lammps.in", profile="uff",
+         pairs_funct=2, pairs_fudge_qq=0.0,
+         special_bonds="lj 0.0 0.0 1.0 coul 0.0 0.0 0.0", **ETHANOL),
     Case("ethanol-interface", lammps_input=PROFILES + "interface_lammps.in",
          profile="interface", **ETHANOL),
     Case("ethanol-oplsua", lammps_input=PROFILES + "oplsua_lammps.in",
@@ -252,6 +261,13 @@ def prepare_case(case, root, rounded=False):
         shutil.copy(REPO_ROOT / name, root / name)
     if case.distort or rounded or case.improper_all is not None:
         _edit_data(root / case.data, case.distort, case.improper_all, rounded)
+    if case.special_bonds is not None:
+        path = root / case.lammps_input
+        script, changed = re.subn(r"(?m)^special_bonds .*$",
+                                  f"special_bonds {case.special_bonds}", path.read_text())
+        if changed != 1:
+            raise RuntimeError(f"{path.name} must contain exactly one special_bonds")
+        path.write_text(script)
     for section, style, rows in case.coeffs:
         _replace_coeffs(root / case.data, root / case.lammps_input, section, style, rows)
 
@@ -271,18 +287,39 @@ def convert_case(case, root):
         residue_block_sizes=(size,), residue_block_counts=(count,),
         residue_block_names=(name,),
         dihedral_funct=case.dihedral_funct, pairs_funct=case.pairs_funct,
+        pairs_fudge_qq=case.pairs_fudge_qq,
         write_sorted_infile_copy=False,
     )
     return out
 
 
-def run_case(case, lammps, gmx, rounded=False):
-    """Evaluate one case in both engines and return a ``Result``."""
+def _restore_coordinates(gro_path, data_path):
+    """Rewrite the .gro positions with the full precision of the data file."""
+    atoms = lammps_to_gro.read_section(data_path.read_text().splitlines(True), "Atoms")
+    rows = [line.split() for line in lammps_to_gro.iter_data_lines(atoms)]
+    positions = {int(row[0]): [float(v) / 10.0 for v in row[4:7]] for row in rows}
+    lines = gro_path.read_text().splitlines()
+    for atom_id in range(1, len(positions) + 1):
+        # GROMACS takes the column width from the spacing of the decimal points.
+        lines[atom_id + 1] = lines[atom_id + 1][:20] + "".join(
+            f"{v:13.8f}" for v in positions[atom_id])
+    gro_path.write_text("\n".join(lines) + "\n")
+
+
+def run_case(case, lammps, gmx, rounded=False, unrounded=False):
+    """Evaluate one case in both engines and return a ``Result``.
+
+    ``rounded`` rounds the LAMMPS coordinates to the .gro precision.  ``unrounded``
+    instead gives GROMACS the coordinates of the data file.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         prepare_case(case, root, rounded)
         reference, reference_forces = _run_lammps(lammps, root / case.lammps_input)
-        converted, converted_forces = run_gromacs(gmx, root / case.mdp, convert_case(case, root))
+        out = convert_case(case, root)
+        if unrounded:
+            _restore_coordinates(out / "system.gro", root / case.data)
+        converted, converted_forces = run_gromacs(gmx, root / case.mdp, out)
     if len(reference_forces) != len(converted_forces):
         raise RuntimeError("LAMMPS and GROMACS returned different numbers of forces")
     return Result(reference, converted, reference_forces, converted_forces)
@@ -302,6 +339,9 @@ def main():
             a, b = result.reference[term], result.converted[term]
             relative = f"{100 * (b - a) / abs(a):+.4f}%" if a else "n/a"
             print(f"| {term} | {a:.4f} | {b:.4f} | {b - a:+.4f} | {relative} |")
+        if not CASES[name].rounded:
+            exact = run_case(CASES[name], lammps, gmx, unrounded=True).converted["Potential"]
+            print(f"\nGROMACS potential with unrounded coordinates: {exact:.4f}")
         rms, error, largest = run_case(CASES[name], lammps, gmx, rounded=True).force_error()
         print(f"\nForces (kJ/mol/nm): LAMMPS RMS {rms:.4f}, RMS difference {error:.4f} "
               f"({100 * error / rms:.4f}%), largest component difference {largest:.4f}")

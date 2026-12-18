@@ -39,6 +39,12 @@ class EngineEnergyTests(unittest.TestCase):
                         delta=max(absolute, relative * abs(expected)),
                     )
 
+    def test_mof5_energy_difference_comes_from_coordinate_rounding(self):
+        result = engine_validation.run_case(
+            engine_validation.MOF5, LAMMPS, GMX, unrounded=True)
+        self.assertAlmostEqual(
+            result.converted["Potential"], result.reference["Potential"], delta=0.5)
+
     def test_forces_match_lammps(self):
         # Largest allowed RMS difference relative to the RMS LAMMPS force.
         limits = {

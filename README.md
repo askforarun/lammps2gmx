@@ -127,7 +127,11 @@ atom-ID  molecule-ID  atom-type  charge  x  y  z
 - Sections whose number of entries differs from the header, for example in a truncated file.
 - Sections that cannot be converted, such as `PairIJ Coeffs` or class 2 cross terms.
 - Fourier angles that do not match GROMACS function 2 within 1e-4 in `C0`, and CHARMM
-  dihedrals with a non-zero weight.
+  dihedrals with a non-zero weight. A smaller mismatch in `C0` shifts the energy by a
+  constant and leaves forces unchanged; the converter warns if the total shift is at least
+  0.01 kJ/mol.
+- Unlabelled dihedral rows such as `1 1 3 180 0` that fit both `charmm` and `fourier`. Add a
+  label, for example `Dihedral Coeffs # charmm`.
 
 `Velocities` are not converted; the converter prints a warning.
 
@@ -242,6 +246,8 @@ Notes:
 - `amber`, `glycam`, and `interface` use arithmetic LJ mixing (`comb-rule 2`): `σ_ij = (σ_i + σ_j)/2`, `ε_ij = sqrt(ε_i * ε_j)`.
 - `opls`, `oplsua`, and `uff` use geometric LJ mixing (`comb-rule 3`): `σ_ij = sqrt(σ_i * σ_j)`, `ε_ij = sqrt(ε_i * ε_j)`.
 - `fudgeLJ` is `0.5` for `amber` and `opls`, `0.125` for `oplsua`, and `1.0` for `glycam`, `uff`, and `interface`.
+- `uff` keeps full 1-4 Lennard-Jones and Coulomb interactions. The Lennard-Jones factor matches `cif2lammps`, which generated the MOF-5 file. For charged models, however, `cif2lammps` writes `special_bonds lj 0.0 0.0 1.0 coul 0.0 0.0 0.0`. Convert those with `--forcefield-profile uff --pairs-funct 2 --pairs-fudge-qq 0`.
+- `interface` was chosen for the silica file, which does not state its `special_bonds` setting. With full 1-4 interactions the RMS force on that structure is 25 kJ/mol/nm; without them it is 508 kJ/mol/nm, so the structure appears to have been prepared with them.
 - `oplsua` used `fudgeLJ = 0.5` in earlier versions. If your united-atom model scales both 1-4 terms by 0.5, use the `opls` profile.
 - `interface` matches the arithmetic-mixing silica fixture in this repository. Users should check the mixing rule of the selected INTERFACE-FF variant before use.
 - `uff` and `interface` select GROMACS `[ defaults ]` settings only. They do not provide bundled parameter tables; masses, pair coefficients, and bonded coefficients must still come from the LAMMPS data file.
@@ -911,7 +917,7 @@ from the harmonic improper approximation; its largest component error is
 34 kJ/mol/nm.
 
 - **MOF-5:** the remaining difference comes mainly from `.gro` coordinate
-  rounding; unrounded coordinates give 25741.7 kJ/mol.
+  rounding; unrounded coordinates, also evaluated by the script, give 25741.7 kJ/mol.
 - **Distorted MOF-5:** the relaxed structure is almost flat, so its improper
   energy is near zero. Displacing each atom by up to 0.05 Å per axis tests that
   term: 328.6 kJ/mol in LAMMPS and 334.3 kJ/mol in GROMACS (+1.8%), the error of

@@ -109,6 +109,7 @@ DEFAULT_ELEMENT_MAP = {
 # Unit conversion factors
 ANGSTROM_TO_NM = 0.1
 KCAL_TO_KJ = 4.184
+ANGLE_OFFSET_WARNING = 0.01  # kJ/mol for the whole system
 
 # Nonbonded compatibility profiles. The remaining parameters still come from
 # the LAMMPS data file; these values control the generated GROMACS defaults.
@@ -612,18 +613,29 @@ def validate_style_labels(lines, dihedral_funct=1):
     return labels
 
 
+def _is_integer(text):
+    return text.lstrip("+-").isdigit()
+
+
 def dihedral_row_style(parts, style=None):
     """Return the style of one non-OPLS dihedral row, inferring it if unlabelled."""
     if style is not None:
         return style
-    if len(parts) == 5 and not parts[1].lstrip("+-").isdigit():
-        return "charmm"
     if len(parts) == 4:
         return "harmonic"
-    if len(parts) == 5 and parts[1] == "1" and parts[2].lstrip("+-").isdigit():
-        # "id 1 n d weight" (charmm, K = 1) and "id 1 K n d" (one fourier term) look
-        # alike.  Accept fourier only if its multiplicity is plausible.
-        if not (parts[3].isdigit() and 1 <= int(parts[3]) <= 6):
+    if len(parts) == 5:
+        # charmm is "id K n d weight"; one fourier term is "id 1 K n d".
+        if not _is_integer(parts[1]) or int(parts[1]) != 1:
+            return "charmm"
+        try:
+            # LAMMPS requires integer n >= 0 and d, and a weight between 0 and 1.
+            fits_charmm = (
+                _is_integer(parts[2]) and int(parts[2]) >= 0
+                and _is_integer(parts[3]) and 0.0 <= float(parts[4]) <= 1.0
+            )
+        except ValueError:
+            fits_charmm = False
+        if fits_charmm:
             raise ValueError(
                 f"Ambiguous Dihedral Coeffs row '{' '.join(parts)}': it fits both charmm and "
                 "fourier. Label the section, for example 'Dihedral Coeffs # charmm'."
@@ -768,12 +780,12 @@ def fourier_to_gromos_exact(k, c0, c1, c2, tolerance=1.0e-4):
     GROMACS function 2 is 1/2*k*(cos(theta)-cos(theta0))**2.  It is exactly
     equivalent to K*(C0+C1*cos(theta)+C2*cos(2*theta)) only when
     C0=C2+C1**2/(8*C2).  Refuse other coefficient sets instead of fitting them.
-    The tolerance allows for coefficients written with about five decimals; the
-    accepted mismatch is a constant energy of at most tolerance*K per angle (for
-    coefficients of order one) and does not affect forces.
+    The tolerance allows for coefficients written with about five decimals.  An
+    accepted mismatch shifts the energy by a constant, which the caller reports
+    (see ``fourier_angle_offset``), and does not affect forces.
     """
-    if abs(c2) <= tolerance:
-        if abs(c1) <= tolerance and abs(c0) <= tolerance:
+    if c2 == 0.0:
+        if c1 == 0.0 and abs(c0) <= tolerance:
             return 0.0, 0.0
         raise ValueError(
             "Fourier angle is not exactly representable by GROMACS function 2 "
@@ -794,6 +806,12 @@ def fourier_to_gromos_exact(k, c0, c1, c2, tolerance=1.0e-4):
     cos_theta0 = max(-1.0, min(1.0, cos_theta0))
     theta0 = math.degrees(math.acos(cos_theta0))
     return 4.0 * k * c2 * KCAL_TO_KJ, theta0
+
+
+def fourier_angle_offset(k, c0, c1, c2):
+    """Return the constant energy per angle (kJ/mol) that function 2 cannot represent."""
+    expected_c0 = c2 + (c1 * c1) / (8.0 * c2) if c2 else 0.0
+    return k * (c0 - expected_c0) * KCAL_TO_KJ
 
 
 def fourier_improper_to_harmonic(k, c0, c1, c2, tolerance=1.0e-8):
@@ -1501,15 +1519,16 @@ def build_gromacs_itps_and_gro_from_lammps(
 
     # Angle coeffs: type -> (theta0_deg, k_kJ_rad2)
     anglecoeff = {}
+    angle_offset = {}
     for s in iter_data_lines(anglec_l):
         t = s.split()
         atype = int(t[0])
         if len(t) == 3:
             anglecoeff[atype] = (1, float(t[2]), float(t[1]) * KCAL_TO_KJ * 2)
         elif len(t) == 5:
-            exact_k, exact_theta = fourier_to_gromos_exact(
-                float(t[1]), float(t[2]), float(t[3]), float(t[4])
-            )
+            coefficients = [float(v) for v in t[1:]]
+            exact_k, exact_theta = fourier_to_gromos_exact(*coefficients)
+            angle_offset[atype] = fourier_angle_offset(*coefficients)
             anglecoeff[atype] = (2, exact_theta, exact_k)
         else:
             raise ValueError(f"Unsupported Angle Coeffs format for type {atype}: {s}")
@@ -1606,6 +1625,15 @@ def build_gromacs_itps_and_gro_from_lammps(
     missing_anglecoeff = angle_types_in_use - set(anglecoeff.keys())
     if missing_anglecoeff:
         raise RuntimeError(f"Missing Angle Coeffs for angle types: {sorted(missing_anglecoeff)}")
+    total_offset = sum(
+        angle_offset.get(int(s.split()[1]), 0.0) for s in iter_data_lines(angles_l)
+    )
+    if abs(total_offset) >= ANGLE_OFFSET_WARNING:
+        logger.warning(
+            "Fourier angle coefficients match GROMACS function 2 only up to a constant. "
+            f"The GROMACS angle energy will be {abs(total_offset):.4g} kJ/mol "
+            f"{'lower' if total_offset > 0 else 'higher'} than in LAMMPS; forces are not affected."
+        )
 
     dihedral_types_in_use = {int(s.split()[1]) for s in iter_data_lines(diheds_l)}
     missing_dihedralcoeff = dihedral_types_in_use - set(dihcoeff.keys())

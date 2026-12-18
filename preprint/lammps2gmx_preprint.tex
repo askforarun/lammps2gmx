@@ -37,7 +37,7 @@ We describe the conversion, test it on a metal--organic framework, a silica surf
 
 The input is a LAMMPS data file with embedded coefficients, \code{real} units, \code{atom\_style full}, and an orthogonal box. Supported forms are 12--6 Lennard-Jones and Coulomb interactions; harmonic bonds; harmonic and Fourier angles; harmonic, Fourier, CHARMM (with zero weight),\cite{LammpsCharmmDocs} and OPLS dihedrals; and CVFF and UFF-type Fourier impropers.
 
-Conversion stops when a section label names an unsupported style, the box is tilted, the header states other units, a coefficient row has an unsupported number of columns, or the number of entries in a section differs from the header. The system must contain bonds, angles, and dihedrals. Its net charge must be zero within $10^{-6}\,e$ unless the user sets a larger tolerance. Sections without a style label produce a warning that lists the styles assumed. Elements are inferred from atomic masses, and conversion stops when a mass is unknown or matches more than one element. Residues are assigned from user-supplied sizes, counts, and names. Atom names combine the element symbol with a number that restarts in each residue.
+Conversion stops when a section label names an unsupported style, the box is tilted, the header states other units, a coefficient row has an unsupported number of columns, an unlabeled dihedral row fits two styles, or the number of entries in a section differs from the header. The system must contain bonds, angles, and dihedrals. Its net charge must be zero within $10^{-6}\,e$ unless the user sets a larger tolerance. Sections without a style label produce a warning that lists the styles assumed. Elements are inferred from atomic masses, and conversion stops when a mass is unknown or matches more than one element. Residues are assigned from user-supplied sizes, counts, and names. Atom names combine the element symbol with a number that restarts in each residue.
 
 \subsection{Nonbonded profiles}
 
@@ -61,7 +61,7 @@ Profile & Combination rule & \texttt{comb-rule} & \texttt{fudgeLJ} & \texttt{fud
 \end{tabular}
 \end{table}
 
-Two profiles need care. The \code{interface} settings follow the silica fixture described below and should be checked against the source of any other INTERFACE-FF model. The \code{oplsua} profile uses the 1--4 factors of the united-atom OPLS parameters distributed with Tinker,\cite{TinkerOPLSUA} which include the OPLS peptide model.\cite{Jorgensen1988} These are 1/8 for Lennard-Jones and 1/2 for Coulomb interactions. Other united-atom OPLS models may use different factors, which users should confirm.
+Three profiles need care. The \code{uff} profile keeps full 1--4 interactions. Its Lennard-Jones factor matches \code{cif2lammps},\cite{Cif2lammps} which generated the MOF-5 file, but for charged models that program sets the 1--4 Coulomb factor to zero, which must then be selected with \code{-{}-pairs-funct 2 -{}-pairs-fudge-qq 0}. The \code{interface} settings follow the silica fixture described below and should be checked against the source of any other INTERFACE-FF model. The \code{oplsua} profile uses the 1--4 factors of the united-atom OPLS parameters distributed with Tinker,\cite{TinkerOPLSUA} which include the OPLS peptide model.\cite{Jorgensen1988} These are 1/8 for Lennard-Jones and 1/2 for Coulomb interactions. Other united-atom OPLS models may use different factors, which users should confirm.
 
 The 1--4 pairs are derived from the bond graph and written to \code{[ pairs ]}. By default they use the profile's global factors. The converter can instead write function 2 records with explicit charges and Lennard-Jones parameters and one Coulomb factor.\cite{GromacsPairsDocs}
 
@@ -75,7 +75,7 @@ is identical to the GROMACS cosine-harmonic angle (function 2), $\frac{1}{2}k(\c
 \begin{equation}
 k=4KC_2, \qquad \cos\theta_0=-\frac{C_1}{4C_2}.
 \end{equation}
-The condition is tested to $10^{-4}$ to allow for rounding in the data file; other coefficients are rejected.
+The condition is tested to $10^{-4}$ to allow for rounding in the data file; other coefficients are rejected. A smaller mismatch adds a constant to the energy without changing the forces, and the converter warns when the total reaches 0.01~\kj.
 
 UFF Fourier impropers, $E=K(1-\cos\omega)$, are converted to a GROMACS harmonic improper, $E=\frac{1}{2}k\xi^2$, in the small-angle limit. If the central atom lies a height $h$ above the plane of three neighbors at equal bond length $r$, each out-of-plane angle is $\omega\approx 3h/r$ and the GROMACS improper angle is $\xi\approx 2h/r$. Equating energies gives $k=2.25K$ for each $\omega$ term. When LAMMPS sums all three terms, three GROMACS impropers are written, with the outer atoms permuted cyclically; otherwise one is written. The mapping is approximate for larger distortions and unequal bond lengths. Other Fourier impropers are rejected.
 
@@ -83,7 +83,7 @@ UFF Fourier impropers, $E=K(1-\cos\omega)$, are converted to a GROMACS harmonic 
 
 The MOF-5 (3392 atoms) and silica Q4 (14,112 atoms) data files come from \code{lmp2gro}.\cite{Lmp2gro2026} The cellulose I$\beta$ file (2016 atoms) comes from CelluloseForge, a related project by the author.\cite{SridharCelluloseForge2026} The relaxed MOF-5 structure is nearly planar at its improper centers, so a second structure with random displacements of up to 0.05~\AA{} per axis was used to test that term.
 
-Each fixture was converted, accepted by \code{gmx grompp}, and evaluated with a zero-step run in LAMMPS 22 Jul 2025 and GROMACS 2024.2. GROMACS ran in mixed precision on one CPU thread. Both engines used the same Lennard-Jones mixing, cutoffs, unshifted potentials, and 1--4 factors; the 1--4 factor was one for all three fixtures. MOF-5 used a 12~\AA{} cutoff and has no charges. Silica and cellulose used 10~\AA{} cutoffs with particle--particle particle--mesh electrostatics in LAMMPS and particle-mesh Ewald in GROMACS.
+Each fixture was converted, accepted by \code{gmx grompp}, and evaluated with a zero-step run in LAMMPS 22 Jul 2025 and GROMACS 2024.2. GROMACS ran in mixed precision on one CPU thread. Both engines used the same Lennard-Jones mixing, cutoffs, unshifted potentials, and 1--4 factors; the 1--4 factor was one for all three fixtures. This is the \code{cif2lammps} setting for MOF-5 and the CelluloseForge setting for cellulose. The silica file does not state its setting; its RMS force is 25~\forceunit{} with 1--4 interactions and 508~\forceunit{} without them, which indicates that the structure was prepared with them. MOF-5 used a 12~\AA{} cutoff and has no charges. Silica and cellulose used 10~\AA{} cutoffs with particle--particle particle--mesh electrostatics in LAMMPS and particle-mesh Ewald in GROMACS.
 
 Energies were computed from the converter's normal output, whose coordinates are rounded to 0.001~\AA. For forces, the LAMMPS coordinates were first rounded to the same precision so that both engines evaluated identical positions.
 
@@ -93,7 +93,7 @@ InterMol was tested on the cellulose, MOF-5, silica, ethanol, and benzene inputs
 
 \subsection{Energies}
 
-Total energies agree to 0.03\% or better (Table~\ref{tab:validation}); Table~\ref{tab:terms} gives the individual terms. The MOF-5 residual comes mainly from coordinate rounding: unrounded coordinates give 25741.7~\kj. In the distorted structure, the improper energy differs by 1.8\%, which reflects the small-angle approximation and the unequal bond lengths created by the displacements.
+Total energies agree to 0.03\% or better (Table~\ref{tab:validation}); Table~\ref{tab:terms} gives the individual terms. The MOF-5 residual comes mainly from coordinate rounding: with unrounded coordinates, which the validation script also evaluates, GROMACS gives 25741.7~\kj. In the distorted structure, the improper energy differs by 1.8\%, which reflects the small-angle approximation and the unequal bond lengths created by the displacements.
 
 \begin{table}
 \caption{Cross-engine single-point energy comparisons.  Energies are in

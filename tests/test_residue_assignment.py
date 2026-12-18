@@ -77,6 +77,10 @@ class ResidueBlockTests(unittest.TestCase):
                     self.assertAlmostEqual(theta0, degrees, delta=0.01)
                     self.assertAlmostEqual(k, 400.0 * c2 * 4.184, delta=0.05)
 
+    def test_fourier_angle_does_not_drop_small_terms(self):
+        with self.assertRaisesRegex(ValueError, "C2 is zero"):
+            lammps_to_gro.fourier_to_gromos_exact(1000.0, 0.0, 9.0e-5, 0.0)
+
     def test_fourier_angle_rejects_small_but_real_mismatch(self):
         with self.assertRaisesRegex(ValueError, "not exactly representable"):
             lammps_to_gro.fourier_to_gromos_exact(1.0, 0.34475, 0.375, 0.28125)
@@ -434,11 +438,39 @@ class UnsupportedInputTests(unittest.TestCase):
             self.convert(dihedral_funct=3)
 
     def test_ambiguous_integer_dihedral_row_needs_a_label(self):
-        with self.assertRaisesRegex(ValueError, "Ambiguous Dihedral Coeffs"):
-            lammps_to_gro.dihedral_row_style(["1", "1", "3", "180", "0.0"])
-        self.assertEqual(
-            lammps_to_gro.dihedral_row_style(["1", "1", "2", "3", "180"]), "fourier"
+        for row in ("1 1 3 180 0.0", "1 1 3 2 0", "1 1 2 3 0.5", "1 1 3 2 1", "1 1 3 -60 0"):
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(ValueError, "Ambiguous Dihedral Coeffs"):
+                    lammps_to_gro.dihedral_row_style(row.split())
+        # Only one style is valid in LAMMPS for these: a charmm weight is at most 1 and
+        # its n is a non-negative integer; one fourier term needs a leading 1.
+        for row, style in (("1 1 3 2 180", "fourier"), ("1 1 0.5 2 0", "fourier"),
+                           ("1 1 -2 3 0", "fourier"), ("1 2 3 180 0.0", "charmm"),
+                           ("1 1.0 3 180 0.0", "charmm")):
+            with self.subTest(row=row):
+                self.assertEqual(lammps_to_gro.dihedral_row_style(row.split()), style)
+
+    def test_fourier_angle_constant_offset_is_reported(self):
+        self.assertAlmostEqual(
+            lammps_to_gro.fourier_angle_offset(1000.0, 0.750099, -1.0, 0.25), 0.099 * 4.184
         )
+        text = (REPO_ROOT / "multi_ethanol_data.lammps").read_text()
+        header = "Angle Coeffs # harmonic"
+        old = header + text.split(header)[1].split("Dihedral Coeffs")[0]
+        count = len(list(lammps_to_gro.iter_data_lines(old.splitlines()[1:])))
+
+        def section(c0):
+            rows = "\n".join(f"{i} 1000.0 {c0} -1.0 0.25" for i in range(1, count + 1))
+            return f"Angle Coeffs # fourier\n\n{rows}\n\n"
+
+        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+            self.convert((old, section("0.750099")))
+        # 130 angles, 0.099 kcal/mol each
+        self.assertIn("53.85 kJ/mol lower", "\n".join(logs.output))
+        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+            lammps_to_gro.logger.warning("sentinel")
+            self.convert((old, section("0.75")))
+        self.assertNotIn("only up to a constant", "\n".join(logs.output))
 
     def test_function_options_that_grompp_would_reject_are_refused(self):
         for options, message in (
