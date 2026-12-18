@@ -355,6 +355,10 @@ python lammps_to_gro.py --help
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--quiet` | Suppress info messages | `False` |
+| `--json` | Print the result or error as one JSON object on stdout | `False` |
+| `--inspect` | Describe the data file as JSON, including whether it converts; needs only `--infile` and writes no files | `False` |
+
+Scripts and AI agents should start with `--inspect`; see [AGENTS.md](https://github.com/askforarun/lammps2gmx/blob/main/AGENTS.md).
 
 ### Residue Assignment (Required)
 | Option | Description | Example |

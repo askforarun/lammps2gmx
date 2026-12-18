@@ -8,11 +8,13 @@
 #
 
 import argparse
+import json
 import logging
 import math
 import os
 import re
 import sys
+import tempfile
 from collections import deque
 
 # ============================================================================
@@ -1836,8 +1838,176 @@ def build_gromacs_itps_and_gro_from_lammps(
 
 
 # ============================================================================
+# INSPECTION AND MACHINE-READABLE OUTPUT
+# ============================================================================
+
+class _WarningCollector(logging.Handler):
+    """Keep the text of every warning."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+def _molecule_layout(atom_rows, max_blocks=20):
+    """Return residue options that follow the molecule IDs, or None.
+
+    Consecutive molecules with the same sequence of atom types are merged, and a
+    pattern that fills the system is given once with ``repeat``.  None means that the
+    atoms of some molecule are not consecutive, or that the list would be too long.
+    """
+    molecules = []
+    for _, molecule, atom_type in sorted(atom_rows):
+        if not molecules or molecules[-1][0] != molecule:
+            molecules.append((molecule, []))
+        molecules[-1][1].append(atom_type)
+    if not molecules or len({molecule for molecule, _ in molecules}) != len(molecules):
+        return None
+    blocks = []  # [atom types, count]
+    for _, types in molecules:
+        if blocks and types == blocks[-1][0]:
+            blocks[-1][1] += 1
+        else:
+            blocks.append([types, 1])
+    total = len(blocks)
+    period = next(
+        (n for n in range(1, min(max_blocks, total) + 1)
+         if total % n == 0 and blocks == blocks[:n] * (total // n)), None)
+    if period is None:
+        return None
+    return {
+        "residue_sizes": [len(types) for types, _ in blocks[:period]],
+        "residue_counts": [count for _, count in blocks[:period]],
+        "repeat": period < total,
+    }
+
+
+def inspect_lammps_data(infile, total_charge_tolerance=1e-6):
+    """Describe a LAMMPS data file and test whether it converts, without leaving files.
+
+    The test is a complete conversion in a temporary directory, so it applies every
+    check of a real one.  It uses a placeholder nonbonded profile and one residue;
+    neither affects the checks.
+    """
+    with open(infile) as f:
+        lines = f.readlines()
+
+    labels = read_style_labels(lines)
+    dihedral_style = labels.get("Dihedral Coeffs")
+    dihedral_funct = 3 if dihedral_style == "opls" else 1
+    report = {
+        "infile": str(infile),
+        "convertible": False,
+        "error": None,
+        "warnings": [],
+        "counts": {
+            name.lower(): sum(1 for _ in iter_data_lines(read_section(lines, name)))
+            for name in ("Atoms", "Bonds", "Angles", "Dihedrals", "Impropers")
+        },
+        "net_charge": None,
+        "box_nm": None,
+        "styles": labels,
+        "atom_types": [],
+        "suggested": {"dihedral_funct": dihedral_funct, "residue_sizes": None, "residue_counts": None, "repeat": False},
+        "must_supply": {
+            "forcefield_profile": (
+                "Not stored in the data file. Choose the profile that matches pair_modify mix "
+                "and special_bonds in the LAMMPS input script; do not guess it."
+            ),
+            "residue_names": "One name for each entry of residue_sizes.",
+        },
+        "profiles": {
+            name: {
+                "mix": "arithmetic" if values[1] == 2 else "geometric",
+                "lj_14": values[3],
+                "coul_14": values[4],
+            }
+            for name, values in FORCEFIELD_PROFILES.items()
+        },
+    }
+
+    collector = _WarningCollector()
+    level, propagate = logger.level, logger.propagate
+    handlers = logger.handlers[:]
+    logger.handlers, logger.propagate = [collector], False
+    logger.setLevel(logging.WARNING)
+    try:
+        try:
+            report["box_nm"] = [round(v, 6) for v in parse_box_from_header(lines)]
+            atoms = [s.split() for s in iter_data_lines(read_section(lines, "Atoms"))]
+            report["net_charge"] = round(sum(float(t[3]) for t in atoms), 9)
+            for s in iter_data_lines(read_section(lines, "Masses")):
+                atom_type, mass = int(s.split()[0]), float(s.split()[1])
+                try:
+                    element = detect_element_from_mass(mass).capitalize()
+                except ValueError:
+                    element = None
+                report["atom_types"].append({"type": atom_type, "mass": mass, "element": element})
+            layout = _molecule_layout([(int(t[0]), int(t[1]), int(t[2])) for t in atoms])
+            report["suggested"].update(layout or {})
+        except (ValueError, IndexError, RuntimeError):
+            pass  # The conversion below reports the problem in full.
+
+        if dihedral_style is None:
+            # Unlabelled OPLS rows do not fit the other styles.
+            rows = read_section(lines, "Dihedral Coeffs")
+            try:
+                fits_others = validate_dihedral_coeffs(rows, 1) is True
+            except ValueError:
+                fits_others = True  # ambiguous: the conversion asks for a label
+            if not fits_others and validate_dihedral_coeffs(rows, 3) is True:
+                dihedral_funct = report["suggested"]["dihedral_funct"] = 3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            build_gromacs_itps_and_gro_from_lammps(
+                infile=infile,
+                forcefield_outfile=os.path.join(tmp, "forcefield.itp"),
+                itp_outfile=os.path.join(tmp, "molecule.itp"),
+                topol_outfile=os.path.join(tmp, "topol.top"),
+                gro_outfile=os.path.join(tmp, "system.gro"),
+                defaults=forcefield_profile_defaults("amber"),
+                residue_block_sizes=(max(report["counts"]["atoms"], 1),),
+                residue_block_names=("MOL",),
+                residue_block_counts=(1,),
+                dihedral_funct=dihedral_funct,
+                total_charge_tolerance=total_charge_tolerance,
+                write_sorted_infile_copy=False,
+            )
+        report["convertible"] = True
+    except (ValueError, RuntimeError) as exc:
+        report["error"] = str(exc)
+    finally:
+        logger.handlers, logger.propagate = handlers, propagate
+        logger.setLevel(level)
+    report["warnings"] = collector.messages
+    return report
+
+
+# ============================================================================
 # CLI INTERFACE
 # ============================================================================
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Argument parser that can report usage errors as JSON."""
+
+    json_output = False
+
+    def error(self, message):
+        if self.json_output:
+            _print_json_error("ArgumentError", message, 3)
+            sys.exit(3)
+        super().error(message)
+
+
+def _print_json_error(error_type, message, exit_code):
+    print(json.dumps({
+        "status": "error", "exit_code": exit_code,
+        "error_type": error_type, "message": message,
+    }, indent=2))
+
 
 def parse_args(argv=None):
     # CLI argument parsing for direct script usage.
@@ -1849,7 +2019,7 @@ def parse_args(argv=None):
     if argv and argv[0] in {"lammps-to-gro", "lammps_to_gro"}:
         argv = argv[1:]
 
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         description="Convert LAMMPS data file to GROMACS topology and coordinate files.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -1864,11 +2034,28 @@ Examples:
         """
     )
 
+    parser.json_output = "--json" in argv or "--inspect" in argv
+
     # Required arguments
     parser.add_argument(
         "--infile", "-i",
         required=True,
         help="Input LAMMPS data file with force field parameters (coeff sections)"
+    )
+
+    # Machine-readable modes
+    parser.add_argument(
+        "--inspect",
+        action="store_true",
+        help=(
+            "Print a JSON description of the data file, including whether it converts, "
+            "and write no files. Needs only --infile"
+        )
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the result or error as one JSON object on stdout"
     )
 
     # Output options
@@ -1903,26 +2090,23 @@ Examples:
         help="Output coordinate file (default: system.gro)"
     )
 
-    # Residue assignment (required)
+    # Residue assignment (required unless --inspect is used)
     parser.add_argument(
         "--residue-sizes",
         type=int,
         nargs="+",
-        required=True,
         help="Atoms per residue block definition (e.g., 21 12 9)"
     )
     parser.add_argument(
         "--residue-names",
         type=str,
         nargs="+",
-        required=True,
         help="Residue names for each block definition (e.g., ASP BEN ETH)"
     )
     parser.add_argument(
         "--residue-counts",
         type=int,
         nargs="+",
-        required=True,
         help="Repeat count for each residue size/name entry (e.g., 1 2 5)"
     )
     parser.add_argument(
@@ -2018,7 +2202,18 @@ Examples:
     )
 
     try:
-        return parser.parse_args(argv)
+        args = parser.parse_args(argv)
+        if not args.inspect:
+            missing = [
+                option for option, value in (
+                    ("--residue-sizes", args.residue_sizes),
+                    ("--residue-names", args.residue_names),
+                    ("--residue-counts", args.residue_counts),
+                ) if value is None
+            ]
+            if missing:
+                parser.error(f"the following arguments are required: {', '.join(missing)}")
+        return args
     except SystemExit as e:
         # argparse exits with code 2 for argument errors
         # Map to code 3 for "invalid input" to avoid conflict with file not found (2)
@@ -2032,8 +2227,19 @@ def main(argv=None):
 
     args = parse_args(argv)
 
-    if args.quiet:
+    if args.quiet or args.json:
         logger.setLevel(logging.WARNING)
+
+    collector = _WarningCollector()
+    if args.json and not args.inspect:
+        logger.addHandler(collector)
+
+    def fail(heading, message, exc, exit_code):
+        if args.json or args.inspect:
+            _print_json_error(type(exc).__name__, str(exc), exit_code)
+        else:
+            print(f"\nERROR: {heading}\n  {message}")
+        sys.exit(exit_code)
 
     # Handle itp output filename
     itp_out = args.itp_out if args.itp_out else f"{args.molecule}.itp"
@@ -2046,6 +2252,11 @@ def main(argv=None):
     residue_names = tuple(args.residue_names) if args.residue_names else None
     residue_counts = tuple(args.residue_counts) if args.residue_counts else None
     try:
+        if args.inspect:
+            report = inspect_lammps_data(args.infile, args.charge_tolerance)
+            print(json.dumps(report, indent=2))
+            sys.exit(0 if report["convertible"] else 3)
+
         if args.comb_rule is not None and args.forcefield_profile is not None:
             raise ValueError(
                 "--comb-rule cannot be combined with --forcefield-profile; "
@@ -2084,6 +2295,22 @@ def main(argv=None):
             total_charge_tolerance=args.charge_tolerance,
         )
 
+        if args.json:
+            print(json.dumps({
+                "status": "ok",
+                "exit_code": 0,
+                "outputs": {
+                    "sorted_data": _sorted_copy_path(args.infile),
+                    "forcefield": args.forcefield_out,
+                    "molecule": itp_out,
+                    "topology": args.topol_out,
+                    "coordinates": gro_out,
+                },
+                "forcefield_profile": profile,
+                "warnings": collector.messages,
+            }, indent=2))
+            sys.exit(0)
+
         # Print summary
         print("\nGenerated files:")
         print(f"  {_sorted_copy_path(args.infile)}")
@@ -2099,17 +2326,15 @@ def main(argv=None):
         sys.exit(0)  # Successful completion
 
     except FileNotFoundError as e:
-        print(f"\nERROR: Input file not found\n  {e}")
-        sys.exit(2)
+        fail("Input file not found", e, e, 2)
     except ValueError as e:
-        print(f"\nERROR: Invalid input\n  {e}")
-        sys.exit(3)  # Also used by argparse errors
+        fail("Invalid input", e, e, 3)  # Also used by argparse errors
     except RuntimeError as e:
-        print(f"\nERROR: Conversion failed\n  {e}")
-        sys.exit(4)
+        fail("Conversion failed", e, e, 4)
     except Exception as e:
-        print(f"\nERROR: Unexpected error\n  {type(e).__name__}: {e}")
-        sys.exit(1)
+        fail("Unexpected error", f"{type(e).__name__}: {e}", e, 1)
+    finally:
+        logger.removeHandler(collector)
 
 
 if __name__ == "__main__":
