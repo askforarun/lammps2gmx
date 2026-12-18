@@ -20,7 +20,7 @@
 \begin{document}
 
 \begin{abstract}
-Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. We present \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, INTERFACE-FF silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.39\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.03\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. The comparisons use single configurations and do not test dynamics.
+Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. This work presents \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, INTERFACE-FF silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.39\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.03\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. The comparisons use single configurations and do not test dynamics.
 \end{abstract}
 
 \section{Introduction}
@@ -29,7 +29,7 @@ LAMMPS\cite{Thompson2022} and GROMACS\cite{Abraham2015} are widely used molecula
 
 Several tools address parts of this problem. InterMol converts between multiple engines, including LAMMPS and GROMACS.\cite{InterMolSoftware,Shirts2017} GRO2LAM converts GROMACS topologies to LAMMPS.\cite{GRO2LAM2019} The \code{lmp2gro} program converts LAMMPS data files to GROMACS, with an emphasis on periodic materials.\cite{Lmp2gro2026} \code{lammps2gmx} works in the same direction as \code{lmp2gro}. Its aims are to make the nonbonded conventions an explicit user choice, to stop on inputs known to be unsupported, and to supply energy and force comparisons that users can rerun.
 
-We describe the conversion, test it on a metal--organic framework, a silica surface, and a cellulose crystal, and compare energies from InterMol and energies and forces from \code{lmp2gro} with LAMMPS.
+This paper describes the conversion and tests it on a metal--organic framework, a silica surface, and a cellulose crystal. It also compares energies from InterMol, and energies and forces from \code{lmp2gro}, with LAMMPS.
 
 \section{Methods}
 
@@ -87,7 +87,7 @@ Each fixture was converted, accepted by \code{gmx grompp}, and evaluated with a 
 
 Energies were computed from the converter's normal output, whose coordinates are rounded to 0.001~\AA. For forces, the LAMMPS coordinates were first rounded to the same precision so that both engines evaluated identical positions.
 
-InterMol was tested on the cellulose, MOF-5, silica, ethanol, and benzene inputs, and \code{lmp2gro} on MOF-5 and silica. InterMol commit \code{7125764} was run under Python 3.13.7 with NumPy 2.5.5, ParmEd 4.3.1, and \code{six} 1.17.0. For \code{lmp2gro} (commit \code{94629d6}), we followed its documentation in choosing the \code{[ defaults ]} line for each case. Its coordinates are written to 0.01~\AA, so its topologies were evaluated with the coordinates written by \code{lammps2gmx} to exclude rounding effects.
+InterMol was tested on the cellulose, MOF-5, silica, ethanol, and benzene inputs, and \code{lmp2gro} on MOF-5 and silica. InterMol commit \code{7125764} was run under Python 3.13.7 with NumPy 2.5.5, ParmEd 4.3.1, and \code{six} 1.17.0. For \code{lmp2gro} (commit \code{94629d6}), the \code{[ defaults ]} line for each case was chosen according to its documentation. Its coordinates are written to 0.01~\AA, so its topologies were evaluated with the coordinates written by \code{lammps2gmx} to exclude rounding effects.
 
 \section{Results and Discussion}
 
@@ -209,7 +209,7 @@ coefficients \\
 \end{tabular}
 \end{table}
 
-\paragraph{lmp2gro.} The \code{lmp2gro} topologies contain no \code{[ pairs ]} section and exclude neighbors up to three bonds away. They therefore omit 1--4 interactions, which corresponds to LAMMPS \code{special\_bonds} factors of zero; our inputs use a 1--4 factor of one. Table~\ref{tab:lmp2gro} compares the forces under both conventions.
+\paragraph{lmp2gro.} The \code{lmp2gro} topologies contain no \code{[ pairs ]} section and exclude neighbors up to three bonds away. They therefore omit 1--4 interactions, which corresponds to LAMMPS \code{special\_bonds} factors of zero; the inputs used here have a 1--4 factor of one. Table~\ref{tab:lmp2gro} compares the forces under both conventions.
 
 \begin{table}
 \caption{RMS force differences from LAMMPS for each converter, as a percentage of the RMS LAMMPS force. The 1--4 column gives the factor used in LAMMPS.}
