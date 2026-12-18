@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lammps2gmx"
-version = "0.2.0"
+version = "0.2.1"
 description = "Validated conversion of LAMMPS force-field data to GROMACS topologies and coordinates"
 readme = "README.md"
 requires-python = ">=3.8"

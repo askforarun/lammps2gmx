@@ -2,7 +2,7 @@
 
 **lammps2gmx: convert LAMMPS data files to GROMACS format** - A Python tool for molecular dynamics simulation workflow integration. Transform LAMMPS data files with force field parameters into GROMACS topology (.itp/.top) and coordinate (.gro) files for seamless cross-platform MD simulations.
 
-**Preprint draft:** [`preprint/lammps2gmx_preprint.tex`](preprint/lammps2gmx_preprint.tex)
+**Preprint draft:** [`preprint/lammps2gmx_preprint.tex`](https://github.com/askforarun/lammps2gmx/blob/main/preprint/lammps2gmx_preprint.tex)
 
 **Title:** *lammps2gmx: A Validated Workflow for Converting LAMMPS Force-Field Data into GROMACS Topologies and Coordinates*
 
@@ -23,13 +23,13 @@ cd lammps2gmx
 # Convert LAMMPS data to GROMACS format
 # (Example: 10 ethanol residues × 9 atoms each)
 python lammps_to_gro.py \
-  --infile your_data.lammps \
+  --infile multi_ethanol_data.lammps \
   --forcefield-profile amber \
   --residue-sizes 9 \
   --residue-counts 10 \
   --residue-names ETH
 
-# Run simulation in GROMACS
+# Evaluate in GROMACS (md.mdp has nsteps = 0; raise it to run dynamics)
 gmx grompp -f md.mdp -c system.gro -p topol.top -o md.tpr
 gmx mdrun -v -deffnm md
 ```
@@ -92,7 +92,7 @@ Run molecular dynamics simulations in GROMACS using systems prepared in LAMMPS.
 
 ## Preprint
 
-The working manuscript is maintained in [`preprint/`](preprint/). It explains
+The working manuscript is maintained in [`preprint/`](https://github.com/askforarun/lammps2gmx/tree/main/preprint). It explains
 the validation-first design, the comparison with existing converters, and the
 current limitations around complete force-field databases and molecule-ID-based
 topology decomposition.
@@ -108,7 +108,10 @@ topology decomposition.
 - Box dimensions (`xlo xhi`, `ylo yhi`, `zlo zhi`)
 - `Masses`, `Atoms`, `Bonds`, `Angles`, `Dihedrals`, `Impropers` (if present)
 - `* Coeffs` sections (`Pair`, `Bond`, `Angle`, `Dihedral`, `Improper`)
-- Missing any required section aborts conversion (CLI exit code 4).
+- Missing any required section aborts conversion (CLI exit code 4). `Bonds`, `Angles`, and
+  `Dihedrals` must all have entries, so a system of only water cannot be converted.
+- The net charge must be zero within 1e-6 e. Use `--charge-tolerance` if the charges in the
+  data file are rounded or the system is charged.
 - Atom IDs in `Atoms` must be contiguous and 1-based (`1..N`).
 
 **Atoms section format**
@@ -121,6 +124,16 @@ atom-ID  molecule-ID  atom-type  charge  x  y  z
 - A header that names units other than `real`.
 - A section label that names an unsupported style, such as `Angle Coeffs # cosine/squared`.
 - `Pair Coeffs` or `Bond Coeffs` rows that do not have exactly three columns.
+- Sections whose number of entries differs from the header, for example in a truncated file.
+- Sections that cannot be converted, such as `PairIJ Coeffs` or class 2 cross terms.
+- Fourier angles that do not match GROMACS function 2 within 1e-4 in `C0`, and CHARMM
+  dihedrals with a non-zero weight. A smaller mismatch in `C0` shifts the energy by a
+  constant and leaves forces unchanged; the converter warns if the total shift is at least
+  0.01 kJ/mol.
+- Unlabelled dihedral rows such as `1 1 3 180 0` that fit both `charmm` and `fourier`. Add a
+  label, for example `Dihedral Coeffs # charmm`.
+
+`Velocities` are not converted; the converter prints a warning.
 
 LAMMPS `write_data` adds these section labels. If a section has no label, the converter
 prints a warning with the style it assumes. It does not read the LAMMPS input script, so
@@ -182,12 +195,12 @@ Suggested reading: https://manual.gromacs.org/documentation/current/reference-ma
 | `pair_style lj/cut/coul/cut` | `nb-func 1` | Lennard-Jones + Coulomb cutoff | Yes |
 | `bond_style harmonic` | `bond-funct 1` | Harmonic bonds: E = k(r - r₀)² | Yes |
 | `angle_style harmonic` | `angle-funct 1` | Harmonic angles: E = k(θ - θ₀)² | Yes |
-| `angle_style fourier` | exact `angle-funct 2` when representable | Fourier angles mapped analytically when `C0 = C2 + C1^2/(8 C2)`; otherwise conversion stops | Yes |
+| `angle_style fourier` | exact `angle-funct 2` when representable | Fourier angles mapped analytically when `C0 = C2 + C1^2/(8 C2)` within 1e-4; otherwise conversion stops | Yes |
 | `dihedral_style fourier` | `dihedral-funct 1` | Fourier dihedrals | Yes |
 | `dihedral_style opls` | `dihedral-funct 3` | OPLS dihedrals converted to Ryckaert-Bellemans form | No |
 | `dihedral_style charmm` | `dihedral-funct 1` | CHARMM periodic dihedrals (`K n d weight`) | Yes, weight 0 only |
 | `improper_style cvff` | `improper-funct 4` | CVFF impropers mapped to periodic improper form (`phi_s`, `k`, `n`) | Yes |
-| `improper_style fourier` | `improper-funct 2` for the UFF form | UFF form `C0=1, C1=-1, C2=0` uses a small-angle harmonic constant (`2.25 K`) and writes three cyclically permuted impropers, or one when the LAMMPS `all` flag is 0; other forms stop | Yes |
+| `improper_style fourier` | function 2, set automatically | UFF form `C0=1, C1=-1, C2=0` uses a small-angle harmonic constant (`2.25 K`) and writes three cyclically permuted impropers, or one when the LAMMPS `all` flag is 0; other forms stop | Yes |
 
 
 ### Combination Rules & 1-4 Scaling
@@ -233,6 +246,8 @@ Notes:
 - `amber`, `glycam`, and `interface` use arithmetic LJ mixing (`comb-rule 2`): `σ_ij = (σ_i + σ_j)/2`, `ε_ij = sqrt(ε_i * ε_j)`.
 - `opls`, `oplsua`, and `uff` use geometric LJ mixing (`comb-rule 3`): `σ_ij = sqrt(σ_i * σ_j)`, `ε_ij = sqrt(ε_i * ε_j)`.
 - `fudgeLJ` is `0.5` for `amber` and `opls`, `0.125` for `oplsua`, and `1.0` for `glycam`, `uff`, and `interface`.
+- `uff` keeps full 1-4 Lennard-Jones and Coulomb interactions. The Lennard-Jones factor matches `cif2lammps`, which generated the MOF-5 file. For charged models, however, `cif2lammps` writes `special_bonds lj 0.0 0.0 1.0 coul 0.0 0.0 0.0`. Convert those with `--forcefield-profile uff --pairs-funct 2 --pairs-fudge-qq 0`.
+- `interface` was chosen for the silica file, which does not state its `special_bonds` setting. With full 1-4 interactions the RMS force on that structure is 25 kJ/mol/nm; without them it is 508 kJ/mol/nm, so the structure appears to have been prepared with them.
 - `oplsua` used `fudgeLJ = 0.5` in earlier versions. If your united-atom model scales both 1-4 terms by 0.5, use the `opls` profile.
 - `interface` matches the arithmetic-mixing silica fixture in this repository. Users should check the mixing rule of the selected INTERFACE-FF variant before use.
 - `uff` and `interface` select GROMACS `[ defaults ]` settings only. They do not provide bundled parameter tables; masses, pair coefficients, and bonded coefficients must still come from the LAMMPS data file.
@@ -241,7 +256,7 @@ Notes:
 ---
 
 ## Platform Compatibility
-Validated on: Linux (Ubuntu, CentOS, Red Hat, Debian), macOS (Intel/Apple Silicon), Windows 10/11 (native Python or WSL2).
+Tested on macOS with Python 3.13. The converter uses only the Python standard library, but other platforms and Python versions have not been tested.
 
 ## Related Converter Comparison
 
@@ -334,6 +349,7 @@ python lammps_to_gro.py --help
 | `--forcefield-out` | Output forcefield file | `forcefield.itp` |
 | `--itp-out` | Output molecule topology | `<molecule>.itp` |
 | `--topol-out` | Output topology file | `topol.top` |
+| `--charge-tolerance` | Largest accepted net charge (e) | `1e-6` |
 
 ### Output Control
 | Option | Description | Default |
@@ -465,6 +481,9 @@ python lammps_to_gro.py \
   --residue-names ASP BEN ETH
 ```
 
+This box is 17.1 Å wide, so GROMACS rejects it with the 9 Å cutoffs in `md.mdp`. Use shorter
+cutoffs (below 8.5 Å) to run it.
+
 ### Third Example
 ```bash
 python lammps_to_gro.py \
@@ -575,14 +594,14 @@ python lammps_to_gro.py \
 
 # using absolute paths (mixed_data.lammps)
 python lammps_to_gro.py \
-  --infile /Users/arunsrikanthsridhar/Downloads/lammps_to_gro/mixed_data.lammps \
+  --infile /path/to/mixed_data.lammps \
   --forcefield-profile amber \
   --molecule MIXED \
   --system SIMULATION \
   --residue-sizes 21 12 9 \
   --residue-counts 1 2 5 \
   --residue-names ASP BEN ETH \
-  --gro-out /home/user/gromacs/coords.gro
+  --gro-out /path/to/output/coords.gro
 
 # quiet mode (multi_ethanol_data.lammps)
 python lammps_to_gro.py \
@@ -710,7 +729,7 @@ for data_file, mol_name, sys_name in systems:
         residue_sizes = (21, 12, 9)
         residue_counts = (1, 1, 1)
         residue_names = ("ASP", "BEN", "ETH")
-    
+
     build_gromacs_itps_and_gro_from_lammps(
         infile=data_file,
         defaults=forcefield_profile_defaults("amber"),
@@ -719,6 +738,7 @@ for data_file, mol_name, sys_name in systems:
         residue_block_sizes=residue_sizes,
         residue_block_counts=residue_counts,
         residue_block_names=residue_names,
+        repeat_residue_blocks=data_file == "mixed_abc_data_replicate.lammps",
     )
     print(f"Converted {data_file} to GROMACS format")
 
@@ -897,7 +917,7 @@ from the harmonic improper approximation; its largest component error is
 34 kJ/mol/nm.
 
 - **MOF-5:** the remaining difference comes mainly from `.gro` coordinate
-  rounding; unrounded coordinates give 25741.4 kJ/mol.
+  rounding; unrounded coordinates, also evaluated by the script, give 25741.7 kJ/mol.
 - **Distorted MOF-5:** the relaxed structure is almost flat, so its improper
   energy is near zero. Displacing each atom by up to 0.05 Å per axis tests that
   term: 328.6 kJ/mol in LAMMPS and 334.3 kJ/mol in GROMACS (+1.8%), the error of
@@ -984,7 +1004,7 @@ LAMMPS_EXE=/path/to/lmp python3 -m unittest discover -s tests -v
   url = {https://github.com/askforarun/lammps2gmx}
 }
 ```
-**Plain text** — Sridhar, Arun Srikanth. *lammps2gmx*. Version 0.2.0, 2026. https://github.com/askforarun/lammps2gmx
+**Plain text** — Sridhar, Arun Srikanth. *lammps2gmx*. Version 0.2.1, 2026. https://github.com/askforarun/lammps2gmx
 
 ---
 

@@ -1,3 +1,4 @@
+import math
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,27 @@ class ResidueBlockTests(unittest.TestCase):
         k, theta0 = lammps_to_gro.fourier_to_gromos_exact(10.0, 0.34375, 0.375, 0.28125)
         self.assertAlmostEqual(k, 4.0 * 10.0 * 0.28125 * 4.184)
         self.assertAlmostEqual(theta0, 109.4712206345, places=6)
+
+    def test_fourier_angle_accepts_coefficients_rounded_in_the_file(self):
+        for degrees in (104.51, 109.47, 111.2, 116.16, 125.35, 147.0):
+            cosine = math.cos(math.radians(degrees))
+            c2 = 1.0 / (4.0 * math.sin(math.radians(degrees)) ** 2)
+            exact = (c2 * (2.0 * cosine ** 2 + 1.0), -4.0 * c2 * cosine, c2)
+            for digits in (5, 6):
+                with self.subTest(angle=degrees, digits=digits):
+                    k, theta0 = lammps_to_gro.fourier_to_gromos_exact(
+                        100.0, *(round(value, digits) for value in exact)
+                    )
+                    self.assertAlmostEqual(theta0, degrees, delta=0.01)
+                    self.assertAlmostEqual(k, 400.0 * c2 * 4.184, delta=0.05)
+
+    def test_fourier_angle_does_not_drop_small_terms(self):
+        with self.assertRaisesRegex(ValueError, "C2 is zero"):
+            lammps_to_gro.fourier_to_gromos_exact(1000.0, 0.0, 9.0e-5, 0.0)
+
+    def test_fourier_angle_rejects_small_but_real_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "not exactly representable"):
+            lammps_to_gro.fourier_to_gromos_exact(1.0, 0.34475, 0.375, 0.28125)
 
     def test_fourier_angle_rejects_nonrepresentable_coefficients(self):
         with self.assertRaisesRegex(ValueError, "not exactly representable"):
@@ -362,7 +384,7 @@ class CliResidueAssignmentTests(unittest.TestCase):
 class UnsupportedInputTests(unittest.TestCase):
     """Inputs that cannot be translated must stop, not convert to something else."""
 
-    def convert(self, *replacements, dihedral_funct=1):
+    def convert(self, *replacements, **options):
         text = (REPO_ROOT / "multi_ethanol_data.lammps").read_text()
         for old, new in replacements:
             self.assertIn(old, text)
@@ -376,12 +398,12 @@ class UnsupportedInputTests(unittest.TestCase):
                 residue_block_counts=(10,),
                 residue_block_names=("ETH",),
                 defaults=lammps_to_gro.forcefield_profile_defaults("amber"),
-                dihedral_funct=dihedral_funct,
                 gro_outfile=str(outdir / "system.gro"),
                 forcefield_outfile=str(outdir / "forcefield.itp"),
                 itp_outfile=str(outdir / "mol.itp"),
                 topol_outfile=str(outdir / "topol.top"),
                 write_sorted_infile_copy=False,
+                **options,
             )
             return (outdir / "mol.itp").read_text()
 
@@ -398,6 +420,13 @@ class UnsupportedInputTests(unittest.TestCase):
             "dihedral": ("Dihedral Coeffs # fourier", "Dihedral Coeffs # opls",
                          "--dihedral-funct 3"),
             "atoms": ("Atoms # full", "Atoms # charge", "'charge'"),
+            "missing dihedrals": ("120 dihedrals", "121 dihedrals", "declares 121 dihedrals"),
+            "missing bonds": ("80 bonds", "81 bonds", "declares 81 bonds"),
+            "pair overrides": ("Bond Coeffs # harmonic",
+                               "PairIJ Coeffs # lj/cut\n\n1 2 0.1 3.4\n\nBond Coeffs # harmonic",
+                               "'PairIJ Coeffs'"),
+            "extra dihedral columns": ("1 1 0.06 3 0\n", "1 1 0.06 3 0 0.25 1 180\n",
+                                       "expected 5 columns"),
         }
         for name, (old, new, message) in cases.items():
             with self.subTest(case=name):
@@ -407,6 +436,77 @@ class UnsupportedInputTests(unittest.TestCase):
     def test_opls_conversion_rejects_other_dihedral_styles(self):
         with self.assertRaisesRegex(ValueError, "uses 'fourier'"):
             self.convert(dihedral_funct=3)
+
+    def test_ambiguous_integer_dihedral_row_needs_a_label(self):
+        for row in ("1 1 3 180 0.0", "1 1 3 2 0", "1 1 2 3 0.5", "1 1 3 2 1", "1 1 3 -60 0"):
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(ValueError, "Ambiguous Dihedral Coeffs"):
+                    lammps_to_gro.dihedral_row_style(row.split())
+        # Only one style is valid in LAMMPS for these: a charmm weight is at most 1 and
+        # its n is a non-negative integer; one fourier term needs a leading 1.
+        for row, style in (("1 1 3 2 180", "fourier"), ("1 1 0.5 2 0", "fourier"),
+                           ("1 1 -2 3 0", "fourier"), ("1 2 3 180 0.0", "charmm"),
+                           ("1 1.0 3 180 0.0", "charmm")):
+            with self.subTest(row=row):
+                self.assertEqual(lammps_to_gro.dihedral_row_style(row.split()), style)
+
+    def test_fourier_angle_constant_offset_is_reported(self):
+        self.assertAlmostEqual(
+            lammps_to_gro.fourier_angle_offset(1000.0, 0.750099, -1.0, 0.25), 0.099 * 4.184
+        )
+        text = (REPO_ROOT / "multi_ethanol_data.lammps").read_text()
+        header = "Angle Coeffs # harmonic"
+        old = header + text.split(header)[1].split("Dihedral Coeffs")[0]
+        count = len(list(lammps_to_gro.iter_data_lines(old.splitlines()[1:])))
+
+        def section(c0):
+            rows = "\n".join(f"{i} 1000.0 {c0} -1.0 0.25" for i in range(1, count + 1))
+            return f"Angle Coeffs # fourier\n\n{rows}\n\n"
+
+        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+            self.convert((old, section("0.750099")))
+        # 130 angles, 0.099 kcal/mol each
+        self.assertIn("53.85 kJ/mol lower", "\n".join(logs.output))
+        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+            lammps_to_gro.logger.warning("sentinel")
+            self.convert((old, section("0.75")))
+        self.assertNotIn("only up to a constant", "\n".join(logs.output))
+
+    def test_function_options_that_grompp_would_reject_are_refused(self):
+        for options, message in (
+            ({"dihedral_funct": 2}, "--dihedral-funct"),
+            ({"improper_funct": 9}, "--improper-funct"),
+            ({"pairs_fudge_qq": 0.5}, "requires --pairs-funct 2"),
+        ):
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.convert(**options)
+
+    def test_charge_tolerance_is_adjustable(self):
+        old = self.first_atom_row()
+        fields = old.split()
+        fields[3] = f"{float(fields[3]) + 2e-5:.6f}"
+        with self.assertRaisesRegex(RuntimeError, "--charge-tolerance"):
+            self.convert((old, " ".join(fields)))
+        self.convert((old, " ".join(fields)), total_charge_tolerance=1e-4)
+
+    @staticmethod
+    def first_atom_row():
+        text = (REPO_ROOT / "multi_ethanol_data.lammps").read_text()
+        return text.split("Atoms # full")[1].strip().splitlines()[0]
+
+    def test_velocities_are_reported_as_dropped(self):
+        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+            self.convert(("Bonds\n", "Velocities\n\n1 0.0 0.0 0.0\n\nBonds\n"))
+        self.assertIn("Velocities are not converted", "\n".join(logs.output))
+
+    def test_fourier_improper_all_flag_is_optional(self):
+        self.assertIs(lammps_to_gro.validate_improper_coeffs(["1 2.0 1.0 -1.0 0.0"]), True)
+
+    def test_geometric_mixing_accepts_zero_epsilon(self):
+        sigma, epsilon = lammps_to_gro.combine_pair_lj_parameters((0.2, 0.0), (0.45, 1.0), 3)
+        self.assertAlmostEqual(sigma, 0.3)
+        self.assertEqual(epsilon, 0.0)
 
     def test_zero_tilt_and_accelerated_styles_are_accepted(self):
         self.convert(
