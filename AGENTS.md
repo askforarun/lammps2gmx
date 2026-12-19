@@ -1,7 +1,7 @@
 # Guide for AI agents
 
 lammps2gmx converts one LAMMPS data file that contains force-field coefficients into
-GROMACS files. From a clone, replace `lammps2gmx` below with `python3 lammps_to_gro.py`.
+GROMACS files. From a clone, replace `lammps2gmx` below with `python3 lammps2gmx.py`.
 
 ## Converting a file
 
@@ -55,7 +55,7 @@ missing style label is fine when the LAMMPS input script confirms the style.
 
 ## Working on the code
 
-- `lammps_to_gro.py` is the whole converter and uses only the standard library.
+- `lammps2gmx.py` is the whole converter and uses only the standard library.
 - Run the tests with `python3 -m unittest discover -s tests`. Set `LAMMPS_EXE` and `GMX_EXE` to
   include the energy and force comparisons; without both engines those tests are skipped.
 - Changes to formulas, units or function types need a case in `tests/engine_validation.py`.

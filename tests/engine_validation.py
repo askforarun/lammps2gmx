@@ -32,9 +32,9 @@ from typing import Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-import lammps_to_gro  # noqa: E402
+import lammps2gmx  # noqa: E402
 
-KCAL_TO_KJ = lammps_to_gro.KCAL_TO_KJ
+KCAL_TO_KJ = lammps2gmx.KCAL_TO_KJ
 FORCE_TO_GROMACS = KCAL_TO_KJ * 10.0  # kcal/mol/Angstrom -> kJ/mol/nm
 COMPONENTS = ("Bond", "Angle", "Dihedral", "Improper", "LJ", "Coulomb", "Potential")
 
@@ -277,13 +277,13 @@ def convert_case(case, root):
     out = root / "gromacs"
     out.mkdir()
     size, count, name = case.residues
-    lammps_to_gro.build_gromacs_itps_and_gro_from_lammps(
+    lammps2gmx.build_gromacs_itps_and_gro_from_lammps(
         infile=str(root / case.data),
         forcefield_outfile=str(out / "forcefield.itp"),
         itp_outfile=str(out / "molecule.itp"),
         topol_outfile=str(out / "topol.top"),
         gro_outfile=str(out / "system.gro"),
-        defaults=lammps_to_gro.forcefield_profile_defaults(case.profile),
+        defaults=lammps2gmx.forcefield_profile_defaults(case.profile),
         residue_block_sizes=(size,), residue_block_counts=(count,),
         residue_block_names=(name,),
         dihedral_funct=case.dihedral_funct, pairs_funct=case.pairs_funct,
@@ -295,8 +295,8 @@ def convert_case(case, root):
 
 def _restore_coordinates(gro_path, data_path):
     """Rewrite the .gro positions with the full precision of the data file."""
-    atoms = lammps_to_gro.read_section(data_path.read_text().splitlines(True), "Atoms")
-    rows = [line.split() for line in lammps_to_gro.iter_data_lines(atoms)]
+    atoms = lammps2gmx.read_section(data_path.read_text().splitlines(True), "Atoms")
+    rows = [line.split() for line in lammps2gmx.iter_data_lines(atoms)]
     positions = {int(row[0]): [float(v) / 10.0 for v in row[4:7]] for row in rows}
     lines = gro_path.read_text().splitlines()
     for atom_id in range(1, len(positions) + 1):
@@ -329,7 +329,7 @@ def main():
     lammps, gmx = find_engines()
     if not (lammps and gmx):
         sys.exit("LAMMPS and GROMACS are both required; set LAMMPS_EXE and GMX_EXE.")
-    lammps_to_gro.logger.setLevel("ERROR")
+    lammps2gmx.logger.setLevel("ERROR")
     for name in sys.argv[1:] or CASES:
         result = run_case(CASES[name], lammps, gmx)
         print(f"\n### {name} (kJ/mol)\n")

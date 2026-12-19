@@ -11,7 +11,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import engine_validation  # noqa: E402
-import lammps_to_gro  # noqa: E402
+import lammps2gmx  # noqa: E402
 
 HEAD = "units real\npair_style lj/cut/coul/long 10.0\n"
 
@@ -25,16 +25,16 @@ class LammpsInputTests(unittest.TestCase):
     def read(self, text):
         path = self.root / "in.lammps"
         path.write_text(text)
-        return lammps_to_gro.read_lammps_input(path)
+        return lammps2gmx.read_lammps_input(path)
 
     def factors(self, text):
         settings = self.read(HEAD + text)
         return settings["mix"], settings["special_lj"][2], settings["special_coul"][2]
 
     def convert(self, case, **options):
-        lammps_to_gro.build_gromacs_itps_and_gro_from_lammps(**{**dict(
+        lammps2gmx.build_gromacs_itps_and_gro_from_lammps(**{**dict(
             infile=str(REPO_ROOT / case.data), lammps_input=str(REPO_ROOT / case.lammps_input),
-            defaults=lammps_to_gro.forcefield_profile_defaults(case.profile),
+            defaults=lammps2gmx.forcefield_profile_defaults(case.profile),
             forcefield_outfile=str(self.root / "ff.itp"), itp_outfile=str(self.root / "m.itp"),
             topol_outfile=str(self.root / "t.top"), gro_outfile=str(self.root / "s.gro"),
             residue_block_sizes=(case.residues[0],), residue_block_counts=(case.residues[1],),
@@ -100,7 +100,7 @@ class LammpsInputTests(unittest.TestCase):
         script.write_text(text.format("lj/cut"))
         with self.assertRaisesRegex(ValueError, "ignores charges"):
             self.convert(ethanol, lammps_input=str(script))
-        report = lammps_to_gro.inspect_lammps_data(REPO_ROOT / ethanol.data, lammps_input=script)
+        report = lammps2gmx.inspect_lammps_data(REPO_ROOT / ethanol.data, lammps_input=script)
         self.assertFalse(report["convertible"])
         # These styles share their coefficients with the labelled lj/cut/coul/long.
         for style in ("lj/cut/coul/cut", "lj/cut/coul/long"):
@@ -110,7 +110,7 @@ class LammpsInputTests(unittest.TestCase):
         data = self.root / "data"
         data.write_text((REPO_ROOT / ethanol.data).read_text().replace(
             "Pair Coeffs # lj/cut/coul/long", "Pair Coeffs # lj/cut"))
-        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
             self.convert(ethanol, infile=str(data), lammps_input=None)
         self.assertIn("ignores charges", "\n".join(logs.output))
 
@@ -139,7 +139,7 @@ class LammpsInputTests(unittest.TestCase):
                     self.read(text)
 
     def test_script_coefficients_produce_a_warning(self):
-        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
             self.read(HEAD + "pair_coeff 1 2 0.1 3.0\n")
         self.assertIn("pair_coeff", "\n".join(logs.output))
 
@@ -152,7 +152,7 @@ class LammpsInputTests(unittest.TestCase):
     def test_wrong_options_stop_and_name_the_right_ones(self):
         ethanol = engine_validation.ETHANOL_AMBER
         for options, message in (
-            ({"defaults": lammps_to_gro.forcefield_profile_defaults("uff")},
+            ({"defaults": lammps2gmx.forcefield_profile_defaults("uff")},
              "mixing rule geometric .*1-4 LJ factor 1.0.*Use --forcefield-profile amber"),
             ({"pairs_funct": 2, "pairs_fudge_qq": 0.0}, "amber without --pairs-fudge-qq"),
         ):
@@ -167,7 +167,7 @@ class LammpsInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uff with --pairs-funct 2 --pairs-fudge-qq 0"):
             self.convert(uff, lammps_input=str(script))
         self.convert(uff, lammps_input=str(script), pairs_funct=2, pairs_fudge_qq=0.0)
-        report = lammps_to_gro.inspect_lammps_data(REPO_ROOT / uff.data, lammps_input=script)
+        report = lammps2gmx.inspect_lammps_data(REPO_ROOT / uff.data, lammps_input=script)
         self.assertEqual(report["matching_profiles"], ["uff"])
         self.assertTrue(report["convertible"], report["error"])
         self.assertEqual(report["suggested"]["pairs_fudge_qq"], 0.0)
@@ -194,7 +194,7 @@ class LammpsInputTests(unittest.TestCase):
     def test_inspection_reports_a_script_without_a_matching_profile(self):
         script = self.root / "in.none"
         script.write_text(HEAD)
-        report = lammps_to_gro.inspect_lammps_data(
+        report = lammps2gmx.inspect_lammps_data(
             REPO_ROOT / "multi_ethanol_data.lammps", lammps_input=script)
         self.assertFalse(report["convertible"])
         self.assertIn("No profile matches", report["error"])

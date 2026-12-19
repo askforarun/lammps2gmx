@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import engine_validation  # noqa: E402
-import lammps_to_gro  # noqa: E402
+import lammps2gmx  # noqa: E402
 
 LAMMPS, GMX = engine_validation.find_engines()
 
@@ -19,9 +19,9 @@ LAMMPS, GMX = engine_validation.find_engines()
 @unittest.skipUnless(LAMMPS and GMX, "requires LAMMPS (LAMMPS_EXE) and GROMACS (GMX_EXE)")
 class EngineEnergyTests(unittest.TestCase):
     def setUp(self):
-        level = lammps_to_gro.logger.level
-        lammps_to_gro.logger.setLevel(logging.ERROR)
-        self.addCleanup(lammps_to_gro.logger.setLevel, level)
+        level = lammps2gmx.logger.level
+        lammps2gmx.logger.setLevel(logging.ERROR)
+        self.addCleanup(lammps2gmx.logger.setLevel, level)
 
     def test_every_term_matches_lammps(self):
         for name, case in engine_validation.CASES.items():

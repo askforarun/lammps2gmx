@@ -12,7 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-import lammps_to_gro  # noqa: E402
+import lammps2gmx  # noqa: E402
 
 
 class AgentInterfaceTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class AgentInterfaceTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.addCleanup(lammps_to_gro.logger.setLevel, lammps_to_gro.logger.level)
+        self.addCleanup(lammps2gmx.logger.setLevel, lammps2gmx.logger.level)
 
     def copy(self, name):
         return Path(shutil.copy(REPO_ROOT / name, self.root))
@@ -30,7 +30,7 @@ class AgentInterfaceTests(unittest.TestCase):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as stop:
-                lammps_to_gro.main([str(value) for value in argv])
+                lammps2gmx.main([str(value) for value in argv])
         return stop.exception.code, json.loads(stdout.getvalue())
 
     def convert(self, data, report, *extra):
@@ -95,12 +95,12 @@ class AgentInterfaceTests(unittest.TestCase):
                          {"mix": "geometric", "lj_14": 0.125, "coul_14": 0.5})
 
     def test_split_molecules_have_no_suggested_layout(self):
-        self.assertIsNone(lammps_to_gro._molecule_layout([(1, 1, 1), (2, 2, 1), (3, 1, 1)]))
+        self.assertIsNone(lammps2gmx._molecule_layout([(1, 1, 1), (2, 2, 1), (3, 1, 1)]))
         self.assertEqual(
-            lammps_to_gro._molecule_layout([(1, 1, 1), (2, 1, 2), (3, 2, 1), (4, 2, 2), (5, 3, 1)]),
+            lammps2gmx._molecule_layout([(1, 1, 1), (2, 1, 2), (3, 2, 1), (4, 2, 2), (5, 3, 1)]),
             {"residue_sizes": [2, 1], "residue_counts": [2, 1], "repeat": False})
         irregular = [(atom, atom, atom) for atom in range(1, 30)]
-        self.assertIsNone(lammps_to_gro._molecule_layout(irregular))
+        self.assertIsNone(lammps2gmx._molecule_layout(irregular))
 
 
 if __name__ == "__main__":

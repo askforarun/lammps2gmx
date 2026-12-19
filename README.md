@@ -22,7 +22,7 @@ cd lammps2gmx
 
 # Convert LAMMPS data to GROMACS format
 # (Example: 10 ethanol residues × 9 atoms each)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --lammps-input example_lammps_input.lmp \
   --forcefield-profile amber \
@@ -43,7 +43,7 @@ selected profile.
 Inspect a file first. This prints JSON and writes no files:
 
 ```bash
-python lammps_to_gro.py --infile multi_ethanol_data.lammps \
+python lammps2gmx.py --infile multi_ethanol_data.lammps \
   --lammps-input example_lammps_input.lmp --inspect
 ```
 
@@ -365,7 +365,7 @@ LAMMPS_EXE=/path/to/lmp python3 tests/lmp2gro_comparison.py /path/to/lmp2gro \
 
 ### All CLI Options
 ```bash
-python lammps_to_gro.py --help
+python lammps2gmx.py --help
 ```
 
 ### Core Options
@@ -449,13 +449,16 @@ python -m pip install -e ".[networkx]"
 lammps2gmx --help
 ```
 
-The package also installs the compatibility command `lammps-to-gro`. The
-optional `networkx` extra enables `--pairs-method networkx`; the default BFS
+Since version 0.3.0 the command and the Python module are both called `lammps2gmx`. The older
+names `lammps-to-gro` and `lammps_to_gro` were removed; change `import lammps_to_gro` to
+`import lammps2gmx`.
+
+The optional `networkx` extra enables `--pairs-method networkx`; the default BFS
 implementation has no runtime dependencies beyond Python.
 
 To run the script directly without installation:
 ```bash
-python lammps_to_gro.py --help
+python lammps2gmx.py --help
 ```
 
 ---
@@ -483,7 +486,7 @@ python lammps_to_gro.py --help
 
 ## Tutorial
 
-This tutorial demonstrates converting three LAMMPS data files to GROMACS format using `lammps_to_gro.py`:
+This tutorial demonstrates converting three LAMMPS data files to GROMACS format using `lammps2gmx.py`:
 
 1. **`multi_ethanol_data.lammps`** — 10 ethanol molecules
 2. **`mixed_data.lammps`** — 1 aspirin, 2 benzene, and 5 ethanol molecules
@@ -493,7 +496,7 @@ This tutorial demonstrates converting three LAMMPS data files to GROMACS format 
 
 ### First Example
 ```bash
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --forcefield-profile amber \
   --molecule ETHANOL \
@@ -507,7 +510,7 @@ python lammps_to_gro.py \
 Mixed system: 1 aspirin (21 atoms), 2 benzene residues (12 atoms each), 5 ethanol residues (9 atoms each).
 
 ```bash
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile mixed_data.lammps \
   --forcefield-profile amber \
   --molecule MIXED \
@@ -522,7 +525,7 @@ cutoffs (below 8.5 Å) to run it.
 
 ### Third Example
 ```bash
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile mixed_abc_data_replicate.lammps \
   --forcefield-profile amber \
   --molecule COMPLEX \
@@ -546,7 +549,7 @@ gmx energy -f md.edr -o energy.xvg
 Additional CLI examples:
 ```bash
 # minimal conversion (multi_ethanol_data.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --forcefield-profile amber \
   --residue-sizes 9 \
@@ -554,7 +557,7 @@ python lammps_to_gro.py \
   --residue-names ETH
 
 # custom output filenames (mixed_data.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile mixed_data.lammps \
   --forcefield-profile amber \
   --gro-out coords.gro \
@@ -566,7 +569,7 @@ python lammps_to_gro.py \
   --residue-names ASP BEN ETH
 
 # single residue type system (multi_ethanol_data.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --forcefield-profile amber \
   --residue-sizes 9 \
@@ -574,7 +577,7 @@ python lammps_to_gro.py \
   --residue-names ETH
 
 # with explicit GROMACS function types (all defaults shown)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --forcefield-profile amber \
   --molecule ETHANOL \
@@ -589,7 +592,7 @@ python lammps_to_gro.py \
   --pairs-funct 1
 
 # OPLS dihedrals with RB conversion (for OPLS-style dihedral coeffs: type k1 k2 k3 k4)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile data.benzene \
   --molecule benzene \
   --system benzene_system \
@@ -601,7 +604,7 @@ python lammps_to_gro.py \
   --improper-funct 4
 
 # multiple identical residue blocks (mixed_data.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile mixed_data.lammps \
   --forcefield-profile amber \
   --residue-sizes 21 12 9 \
@@ -609,7 +612,7 @@ python lammps_to_gro.py \
   --residue-names ASP BEN ETH
 
 # periodic polymer with repeat pattern (mixed_abc_data_replicate.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile mixed_abc_data_replicate.lammps \
   --forcefield-profile amber \
   --residue-sizes 21 12 9 \
@@ -619,7 +622,7 @@ python lammps_to_gro.py \
   --molecule COMPLEX
 
 # mixed residue types with repeat (mixed_abc_data_replicate.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile mixed_abc_data_replicate.lammps \
   --forcefield-profile amber \
   --residue-sizes 21 12 9 \
@@ -629,7 +632,7 @@ python lammps_to_gro.py \
   --system COMPLEX
 
 # using absolute paths (mixed_data.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile /path/to/mixed_data.lammps \
   --forcefield-profile amber \
   --molecule MIXED \
@@ -640,7 +643,7 @@ python lammps_to_gro.py \
   --gro-out /path/to/output/coords.gro
 
 # quiet mode (multi_ethanol_data.lammps)
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --forcefield-profile amber \
   --residue-sizes 9 \
@@ -651,7 +654,7 @@ python lammps_to_gro.py \
 
 ### Python API Usage
 ```python
-from lammps_to_gro import (
+from lammps2gmx import (
     build_gromacs_itps_and_gro_from_lammps,
     forcefield_profile_defaults,
 )
@@ -698,7 +701,7 @@ not parse interactive `gmx energy` output, so callers can retain their local
 LAMMPS/GROMACS parsing commands and use one consistent comparison layer.
 Example with repeat pattern:
 ```python
-from lammps_to_gro import (
+from lammps2gmx import (
     build_gromacs_itps_and_gro_from_lammps,
     forcefield_profile_defaults,
 )
@@ -810,7 +813,7 @@ Energy comparison between LAMMPS (real units, kcal/mol) and GROMACS (kJ/mol conv
 
 ```bash
 # Convert LAMMPS data to GROMACS topology/coordinates
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --forcefield-profile amber \
   --molecule ETHANOL \
@@ -849,7 +852,7 @@ Energy comparison for `data.benzene` with OPLS dihedrals converted to Ryckaert-B
 
 ```bash
 # Convert LAMMPS data to GROMACS topology/coordinates
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile data.benzene \
   --molecule benzene \
   --system benzene_system \
@@ -1022,7 +1025,7 @@ Contributions are welcome. The following practices support project development:
 git clone https://github.com/askforarun/lammps2gmx.git
 cd lammps2gmx
 # Test with example files
-python lammps_to_gro.py --infile multi_ethanol_data.lammps --forcefield-profile amber --residue-sizes 9 --residue-counts 10 --residue-names ETH
+python lammps2gmx.py --infile multi_ethanol_data.lammps --forcefield-profile amber --residue-sizes 9 --residue-counts 10 --residue-names ETH
 # Run regression tests (cross-engine tests are skipped without LAMMPS and GROMACS)
 LAMMPS_EXE=/path/to/lmp python3 -m unittest discover -s tests -v
 ```

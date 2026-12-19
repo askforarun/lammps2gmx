@@ -5,7 +5,7 @@ These examples exercise the named GROMACS nonbonded profiles supported by
 
 ```bash
 # From the repository root
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --molecule ETHANOL \
   --residue-sizes 9 \
@@ -17,7 +17,7 @@ python lammps_to_gro.py \
   --topol-out examples/forcefield_profiles/uff_topol.top \
   --gro-out examples/forcefield_profiles/uff_system.gro
 
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --molecule ETHANOL \
   --residue-sizes 9 \
@@ -29,7 +29,7 @@ python lammps_to_gro.py \
   --topol-out examples/forcefield_profiles/interface_topol.top \
   --gro-out examples/forcefield_profiles/interface_system.gro
 
-python lammps_to_gro.py \
+python lammps2gmx.py \
   --infile multi_ethanol_data.lammps \
   --molecule ETHANOL \
   --residue-sizes 9 \

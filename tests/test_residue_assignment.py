@@ -6,12 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import lammps_to_gro
+import lammps2gmx
 from energy_validation import compare_energy_components
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / "lammps_to_gro.py"
+SCRIPT = REPO_ROOT / "lammps2gmx.py"
 
 
 class ResidueBlockTests(unittest.TestCase):
@@ -39,28 +39,28 @@ class ResidueBlockTests(unittest.TestCase):
 
     def test_forcefield_profiles_define_uff_and_interface_defaults(self):
         self.assertEqual(
-            lammps_to_gro.forcefield_profile_defaults("uff"),
+            lammps2gmx.forcefield_profile_defaults("uff"),
             (1, 3, "yes", 1.0, 1.0),
         )
         self.assertEqual(
-            lammps_to_gro.forcefield_profile_defaults("interface"),
+            lammps2gmx.forcefield_profile_defaults("interface"),
             (1, 2, "yes", 1.0, 1.0),
         )
         self.assertEqual(
-            lammps_to_gro.forcefield_profile_defaults("oplsua"),
+            lammps2gmx.forcefield_profile_defaults("oplsua"),
             (1, 3, "yes", 0.125, 0.5),
         )
         self.assertEqual(
-            lammps_to_gro.forcefield_profile_defaults("glycam"),
+            lammps2gmx.forcefield_profile_defaults("glycam"),
             (1, 2, "yes", 1.0, 1.0),
         )
         self.assertEqual(
-            lammps_to_gro.forcefield_profile_defaults("opls"),
+            lammps2gmx.forcefield_profile_defaults("opls"),
             (1, 3, "yes", 0.5, 0.5),
         )
 
     def test_fourier_angle_uses_exact_gromacs_function_two_mapping(self):
-        k, theta0 = lammps_to_gro.fourier_to_gromos_exact(10.0, 0.34375, 0.375, 0.28125)
+        k, theta0 = lammps2gmx.fourier_to_gromos_exact(10.0, 0.34375, 0.375, 0.28125)
         self.assertAlmostEqual(k, 4.0 * 10.0 * 0.28125 * 4.184)
         self.assertAlmostEqual(theta0, 109.4712206345, places=6)
 
@@ -71,7 +71,7 @@ class ResidueBlockTests(unittest.TestCase):
             exact = (c2 * (2.0 * cosine ** 2 + 1.0), -4.0 * c2 * cosine, c2)
             for digits in (5, 6):
                 with self.subTest(angle=degrees, digits=digits):
-                    k, theta0 = lammps_to_gro.fourier_to_gromos_exact(
+                    k, theta0 = lammps2gmx.fourier_to_gromos_exact(
                         100.0, *(round(value, digits) for value in exact)
                     )
                     self.assertAlmostEqual(theta0, degrees, delta=0.01)
@@ -79,18 +79,18 @@ class ResidueBlockTests(unittest.TestCase):
 
     def test_fourier_angle_does_not_drop_small_terms(self):
         with self.assertRaisesRegex(ValueError, "C2 is zero"):
-            lammps_to_gro.fourier_to_gromos_exact(1000.0, 0.0, 9.0e-5, 0.0)
+            lammps2gmx.fourier_to_gromos_exact(1000.0, 0.0, 9.0e-5, 0.0)
 
     def test_fourier_angle_rejects_small_but_real_mismatch(self):
         with self.assertRaisesRegex(ValueError, "not exactly representable"):
-            lammps_to_gro.fourier_to_gromos_exact(1.0, 0.34475, 0.375, 0.28125)
+            lammps2gmx.fourier_to_gromos_exact(1.0, 0.34475, 0.375, 0.28125)
 
     def test_fourier_angle_rejects_nonrepresentable_coefficients(self):
         with self.assertRaisesRegex(ValueError, "not exactly representable"):
-            lammps_to_gro.fourier_to_gromos_exact(1.0, 0.2, 1.0, 1.0)
+            lammps2gmx.fourier_to_gromos_exact(1.0, 0.2, 1.0, 1.0)
 
     def test_uff_fourier_improper_uses_validated_harmonic_correction(self):
-        phi, force_constant = lammps_to_gro.fourier_improper_to_harmonic(
+        phi, force_constant = lammps2gmx.fourier_improper_to_harmonic(
             2.0, 1.0, -1.0, 0.0
         )
         self.assertEqual(phi, 0.0)
@@ -98,22 +98,22 @@ class ResidueBlockTests(unittest.TestCase):
 
     def test_uff_fourier_improper_honours_all_flag(self):
         self.assertEqual(
-            lammps_to_gro.harmonic_improper_atoms(1, 2, 3, 4, 0), [(1, 2, 3, 4)]
+            lammps2gmx.harmonic_improper_atoms(1, 2, 3, 4, 0), [(1, 2, 3, 4)]
         )
         self.assertEqual(
-            lammps_to_gro.harmonic_improper_atoms(1, 2, 3, 4, 1),
+            lammps2gmx.harmonic_improper_atoms(1, 2, 3, 4, 1),
             [(1, 2, 3, 4), (1, 3, 4, 2), (1, 4, 2, 3)],
         )
 
     def test_fourier_improper_rejects_nonrepresentable_constant(self):
         with self.assertRaisesRegex(ValueError, "Unsupported Fourier improper"):
-            lammps_to_gro.fourier_improper_to_harmonic(1.0, 2.0, 1.0, 0.0)
+            lammps2gmx.fourier_improper_to_harmonic(1.0, 2.0, 1.0, 0.0)
 
     def test_explicit_pair_combination_rules(self):
-        arithmetic = lammps_to_gro.combine_pair_lj_parameters(
+        arithmetic = lammps2gmx.combine_pair_lj_parameters(
             (0.2, 1.0), (0.4, 4.0), 2
         )
-        geometric = lammps_to_gro.combine_pair_lj_parameters(
+        geometric = lammps2gmx.combine_pair_lj_parameters(
             (0.2, 1.0), (0.4, 4.0), 3
         )
         self.assertAlmostEqual(arithmetic[0], 0.3)
@@ -123,12 +123,12 @@ class ResidueBlockTests(unittest.TestCase):
 
     def test_forcefield_profiles_reject_unknown_names(self):
         with self.assertRaisesRegex(ValueError, "Supported profiles"):
-            lammps_to_gro.forcefield_profile_defaults("unknown")
+            lammps2gmx.forcefield_profile_defaults("unknown")
 
     def test_make_unique_atom_name_appends_atom_serial(self):
-        self.assertEqual(lammps_to_gro.make_unique_atom_name("C", 1), "C1")
-        self.assertEqual(lammps_to_gro.make_unique_atom_name("CL", 12), "CL12")
-        self.assertEqual(lammps_to_gro.make_unique_atom_name("ATOM", 123), "AT123")
+        self.assertEqual(lammps2gmx.make_unique_atom_name("C", 1), "C1")
+        self.assertEqual(lammps2gmx.make_unique_atom_name("CL", 12), "CL12")
+        self.assertEqual(lammps2gmx.make_unique_atom_name("ATOM", 123), "AT123")
 
     def test_build_residue_local_atom_names_restarts_per_residue(self):
         atoms = [
@@ -146,7 +146,7 @@ class ResidueBlockTests(unittest.TestCase):
         type_name_map = {1: "c1", 2: "h1"}
         element_map = {"c1": "C", "h1": "H"}
 
-        atom_names = lammps_to_gro.build_residue_local_atom_names(
+        atom_names = lammps2gmx.build_residue_local_atom_names(
             atoms,
             res_assign,
             type_name_map,
@@ -163,16 +163,16 @@ class ResidueBlockTests(unittest.TestCase):
             ValueError,
             "Provide explicit type_name_map and element_map",
         ):
-            lammps_to_gro.detect_element_from_mass(2.5)
+            lammps2gmx.detect_element_from_mass(2.5)
 
     def test_united_atom_masses_are_not_misclassified_as_elements(self):
         for mass in (14.027, 16.043):
             with self.assertRaisesRegex(ValueError, "Cannot infer an element"):
-                lammps_to_gro.detect_element_from_mass(mass)
+                lammps2gmx.detect_element_from_mass(mass)
 
     def test_detect_element_from_mass_rejects_ambiguous_mass(self):
         with patch.object(
-            lammps_to_gro,
+            lammps2gmx,
             "MASS_TO_ELEMENT",
             [
                 (10.0, 11.0, "X"),
@@ -180,23 +180,23 @@ class ResidueBlockTests(unittest.TestCase):
             ],
         ):
             with self.assertRaisesRegex(ValueError, "Ambiguous element inference"):
-                lammps_to_gro.detect_element_from_mass(10.75)
+                lammps2gmx.detect_element_from_mass(10.75)
 
     def test_auto_generate_type_maps_includes_atom_type_context_on_failure(self):
         with self.assertRaisesRegex(ValueError, "atom type 7"):
-            lammps_to_gro.auto_generate_type_maps({7: 2.5})
+            lammps2gmx.auto_generate_type_maps({7: 2.5})
 
     def test_normalize_blocks_requires_counts(self):
         with self.assertRaisesRegex(ValueError, "residue_block_counts is required"):
-            lammps_to_gro.normalize_blocks((90,), ("ETH",))
+            lammps2gmx.normalize_blocks((90,), ("ETH",))
 
     def test_expand_residue_blocks_repeats_compact_definition(self):
-        sizes, names, counts = lammps_to_gro.normalize_blocks(
+        sizes, names, counts = lammps2gmx.normalize_blocks(
             (21, 12, 9),
             ("ASP", "BEN", "ETH"),
             (1, 2, 5),
         )
-        expanded_sizes, expanded_names = lammps_to_gro.expand_residue_blocks(
+        expanded_sizes, expanded_names = lammps2gmx.expand_residue_blocks(
             sizes,
             names,
             counts,
@@ -210,10 +210,10 @@ class ResidueBlockTests(unittest.TestCase):
 
     def test_validate_residue_assignment_rejects_truncated_repeat_pattern(self):
         with self.assertRaisesRegex(ValueError, "full number of residue patterns"):
-            lammps_to_gro.validate_residue_assignment(90, (50,), ("MON",), repeat=True)
+            lammps2gmx.validate_residue_assignment(90, (50,), ("MON",), repeat=True)
 
     def test_build_residue_assignment_repeats_full_pattern(self):
-        assignment = lammps_to_gro.build_residue_assignment(
+        assignment = lammps2gmx.build_residue_assignment(
             84,
             (21, 12, 9),
             ("ASP", "BEN", "ETH"),
@@ -240,7 +240,7 @@ class ResidueBlockTests(unittest.TestCase):
 
     def test_build_residue_assignment_rejects_partial_repeat_cycle(self):
         with self.assertRaisesRegex(ValueError, "whole-number count of full residue patterns"):
-            lammps_to_gro.build_residue_assignment(
+            lammps2gmx.build_residue_assignment(
                 90,
                 (50,),
                 ("MON",),
@@ -392,12 +392,12 @@ class UnsupportedInputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             outdir = Path(tmpdir)
             (outdir / "in.data").write_text(text)
-            lammps_to_gro.build_gromacs_itps_and_gro_from_lammps(
+            lammps2gmx.build_gromacs_itps_and_gro_from_lammps(
                 infile=str(outdir / "in.data"),
                 residue_block_sizes=(9,),
                 residue_block_counts=(10,),
                 residue_block_names=("ETH",),
-                defaults=lammps_to_gro.forcefield_profile_defaults("amber"),
+                defaults=lammps2gmx.forcefield_profile_defaults("amber"),
                 gro_outfile=str(outdir / "system.gro"),
                 forcefield_outfile=str(outdir / "forcefield.itp"),
                 itp_outfile=str(outdir / "mol.itp"),
@@ -441,34 +441,34 @@ class UnsupportedInputTests(unittest.TestCase):
         for row in ("1 1 3 180 0.0", "1 1 3 2 0", "1 1 2 3 0.5", "1 1 3 2 1", "1 1 3 -60 0"):
             with self.subTest(row=row):
                 with self.assertRaisesRegex(ValueError, "Ambiguous Dihedral Coeffs"):
-                    lammps_to_gro.dihedral_row_style(row.split())
+                    lammps2gmx.dihedral_row_style(row.split())
         # Only one style is valid in LAMMPS for these: a charmm weight is at most 1 and
         # its n is a non-negative integer; one fourier term needs a leading 1.
         for row, style in (("1 1 3 2 180", "fourier"), ("1 1 0.5 2 0", "fourier"),
                            ("1 1 -2 3 0", "fourier"), ("1 2 3 180 0.0", "charmm"),
                            ("1 1.0 3 180 0.0", "charmm")):
             with self.subTest(row=row):
-                self.assertEqual(lammps_to_gro.dihedral_row_style(row.split()), style)
+                self.assertEqual(lammps2gmx.dihedral_row_style(row.split()), style)
 
     def test_fourier_angle_constant_offset_is_reported(self):
         self.assertAlmostEqual(
-            lammps_to_gro.fourier_angle_offset(1000.0, 0.750099, -1.0, 0.25), 0.099 * 4.184
+            lammps2gmx.fourier_angle_offset(1000.0, 0.750099, -1.0, 0.25), 0.099 * 4.184
         )
         text = (REPO_ROOT / "multi_ethanol_data.lammps").read_text()
         header = "Angle Coeffs # harmonic"
         old = header + text.split(header)[1].split("Dihedral Coeffs")[0]
-        count = len(list(lammps_to_gro.iter_data_lines(old.splitlines()[1:])))
+        count = len(list(lammps2gmx.iter_data_lines(old.splitlines()[1:])))
 
         def section(c0):
             rows = "\n".join(f"{i} 1000.0 {c0} -1.0 0.25" for i in range(1, count + 1))
             return f"Angle Coeffs # fourier\n\n{rows}\n\n"
 
-        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
             self.convert((old, section("0.750099")))
         # 130 angles, 0.099 kcal/mol each
         self.assertIn("53.85 kJ/mol lower", "\n".join(logs.output))
-        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
-            lammps_to_gro.logger.warning("sentinel")
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
+            lammps2gmx.logger.warning("sentinel")
             self.convert((old, section("0.75")))
         self.assertNotIn("only up to a constant", "\n".join(logs.output))
 
@@ -496,15 +496,15 @@ class UnsupportedInputTests(unittest.TestCase):
         return text.split("Atoms # full")[1].strip().splitlines()[0]
 
     def test_velocities_are_reported_as_dropped(self):
-        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
             self.convert(("Bonds\n", "Velocities\n\n1 0.0 0.0 0.0\n\nBonds\n"))
         self.assertIn("Velocities are not converted", "\n".join(logs.output))
 
     def test_fourier_improper_all_flag_is_optional(self):
-        self.assertIs(lammps_to_gro.validate_improper_coeffs(["1 2.0 1.0 -1.0 0.0"]), True)
+        self.assertIs(lammps2gmx.validate_improper_coeffs(["1 2.0 1.0 -1.0 0.0"]), True)
 
     def test_geometric_mixing_accepts_zero_epsilon(self):
-        sigma, epsilon = lammps_to_gro.combine_pair_lj_parameters((0.2, 0.0), (0.45, 1.0), 3)
+        sigma, epsilon = lammps2gmx.combine_pair_lj_parameters((0.2, 0.0), (0.45, 1.0), 3)
         self.assertAlmostEqual(sigma, 0.3)
         self.assertEqual(epsilon, 0.0)
 
@@ -515,7 +515,7 @@ class UnsupportedInputTests(unittest.TestCase):
         )
 
     def test_unlabelled_sections_warn_with_assumed_style(self):
-        with self.assertLogs(lammps_to_gro.logger, "WARNING") as logs:
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
             self.convert(("Angle Coeffs # harmonic", "Angle Coeffs"))
         output = "\n".join(logs.output)
         self.assertIn("Angle Coeffs: harmonic (3 columns)", output)
@@ -523,14 +523,14 @@ class UnsupportedInputTests(unittest.TestCase):
 
     def test_charmm_label_resolves_integer_force_constants(self):
         row = ["1", "1", "3", "180", "0.0"]
-        self.assertEqual(lammps_to_gro.dihedral_row_style(row, "charmm"), "charmm")
+        self.assertEqual(lammps2gmx.dihedral_row_style(row, "charmm"), "charmm")
         self.assertIs(
-            lammps_to_gro.validate_dihedral_coeffs([" ".join(row)], style="charmm"), True
+            lammps2gmx.validate_dihedral_coeffs([" ".join(row)], style="charmm"), True
         )
 
     def test_api_requires_defaults(self):
         with self.assertRaisesRegex(ValueError, "defaults is required"):
-            lammps_to_gro.build_gromacs_itps_and_gro_from_lammps("unused.data")
+            lammps2gmx.build_gromacs_itps_and_gro_from_lammps("unused.data")
 
 
 class OutputNamingTests(unittest.TestCase):
@@ -540,7 +540,7 @@ class OutputNamingTests(unittest.TestCase):
             gro_path = outdir / "system.gro"
             itp_path = outdir / "ETHANOL.itp"
 
-            lammps_to_gro.build_gromacs_itps_and_gro_from_lammps(
+            lammps2gmx.build_gromacs_itps_and_gro_from_lammps(
                 infile=str(REPO_ROOT / "multi_ethanol_data.lammps"),
                 molecule_name="ETHANOL",
                 system_name="POLYMER",
@@ -551,7 +551,7 @@ class OutputNamingTests(unittest.TestCase):
                 forcefield_outfile=str(outdir / "forcefield.itp"),
                 itp_outfile=str(itp_path),
                 topol_outfile=str(outdir / "topol.top"),
-                defaults=lammps_to_gro.forcefield_profile_defaults("amber"),
+                defaults=lammps2gmx.forcefield_profile_defaults("amber"),
                 write_sorted_infile_copy=False,
             )
 

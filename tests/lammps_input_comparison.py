@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 import engine_validation
-import lammps_to_gro
+import lammps2gmx
 
 HEAD = """units real
 atom_style full
@@ -74,7 +74,7 @@ def main():
     executable, _ = engine_validation.find_engines()
     if not executable:
         sys.exit("LAMMPS is required; set LAMMPS_EXE.")
-    lammps_to_gro.logger.setLevel(logging.ERROR)
+    lammps2gmx.logger.setLevel(logging.ERROR)
     rng = random.Random(args.seed)
     totals, failures = collections.Counter(), 0
     for _ in range(args.count):
@@ -85,7 +85,7 @@ def main():
             (cwd / "in.test").write_text(script)
             expected = lammps_settings(executable, script, cwd)
             try:
-                found = lammps_to_gro.read_lammps_input(cwd / "in.test")
+                found = lammps2gmx.read_lammps_input(cwd / "in.test")
             except ValueError:
                 totals["both reject" if expected is None else "valid but unsupported"] += 1
                 continue

@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 
 import engine_validation as ev
-import lammps_to_gro
+import lammps2gmx
 
 # Case name -> index of the [ defaults ] line that lmp2gro documents for it.
 DEFAULTS_LINE = {"mof5": 0, "mof5-distorted": 0, "silica": 1}
@@ -106,7 +106,7 @@ def main():
     lammps, gmx = ev.find_engines()
     if not (lammps and gmx):
         sys.exit("LAMMPS (LAMMPS_EXE) and GROMACS (GMX_EXE) are required")
-    lammps_to_gro.logger.setLevel(logging.ERROR)
+    lammps2gmx.logger.setLevel(logging.ERROR)
     for name in args.cases:
         compare(name, args.source.resolve(), args.python, args.halve_angles, lammps, gmx)
 

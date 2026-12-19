@@ -29,8 +29,7 @@ networkx = ["networkx>=2.8"]
 Repository = "https://github.com/askforarun/lammps2gmx"
 
 [project.scripts]
-lammps2gmx = "lammps_to_gro:main"
-lammps-to-gro = "lammps_to_gro:main"
+lammps2gmx = "lammps2gmx:main"
 
 [tool.setuptools]
-py-modules = ["lammps_to_gro", "energy_validation"]
+py-modules = ["lammps2gmx", "energy_validation"]
