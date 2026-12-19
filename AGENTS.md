@@ -14,20 +14,28 @@ GROMACS files. From a clone, replace `lammps2gmx` below with `python3 lammps2gmx
    Leave out `--lammps-input` only if there is no LAMMPS input script.
 
    - `convertible` and `error` come from a trial conversion. Stop if `convertible` is false.
-   - `warnings` lists assumptions to check, such as sections without a style label.
-   - `suggested` gives values for `--residue-sizes`, `--residue-counts`, `--repeat` (a flag)
-     and `--dihedral-funct`. The residues follow the LAMMPS molecule IDs. They are null if a
+   - `warnings` lists assumptions to check, such as sections without a style label, a missing
+     or reset `special_bonds` command, or suggested custom 1-4 factors.
+   - `suggested` gives values for `--residue-sizes`, `--residue-counts`, `--repeat` (a flag),
+     `--dihedral-funct`, and, when needed, `--pairs-funct`, `--pairs-fudge-lj` and
+     `--pairs-fudge-qq`. The residues follow the LAMMPS molecule IDs. They are null if a
      molecule's atoms are not consecutive or the list is long; a single residue with all
      atoms then works.
    - `dihedral_funct` is 3 if the section is labelled `opls`, or has no label and fits only
      `opls`. Confirm an unlabelled one against `dihedral_style` in the LAMMPS input script.
 
-2. Choose the profile. The data file does not contain it. With `--lammps-input`, any
-   entry of `matching_profiles` reproduces the script. If `suggested` then contains
-   `pairs_funct` and `pairs_fudge_qq`, pass those options too.
+2. Choose the profile. The data file does not contain it. With `--lammps-input`,
+   `exact_profiles` lists profiles whose mixing rule and 1-4 factors match the script.
+   `matching_profiles` is broader: it lists profiles compatible with the known mixing rule
+   when custom or missing 1-4 factors require explicit overrides. If `suggested` contains
+   pair options, pass `--pairs-funct 2` and the suggested `--pairs-fudge-lj`/`--pairs-fudge-qq`
+   values only after confirming the source settings.
 
    **Do not guess the profile.** A wrong one still converts and runs, with wrong energies. If
-   there is no input script, or the inspection reports that no profile matches, ask the user.
+   there is no input script, or inspection warns that `special_bonds` is missing or reset,
+   ask the user before using the suggested zero factors. Ask the user whenever the input
+   settings cannot be confirmed. When inspection suggests `--pairs-fudge-lj` or
+   `--pairs-fudge-qq`, pass those overrides only after confirming the source settings.
 
 3. Convert. Ask the user for residue names if they matter.
 

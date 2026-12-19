@@ -124,8 +124,9 @@ FORCEFIELD_PROFILES = {
     "oplsua": (1, 3, "yes", 0.125, 0.5),
     "opls-ua": (1, 3, "yes", 0.125, 0.5),
     "uff": (1, 3, "yes", 1.0, 1.0),
-    # The INTERFACE-FF silica fixture uses pair_modify mix arithmetic.
+    # CHARMM-INTERFACE uses arithmetic mixing; CVFF-INTERFACE silica uses geometric mixing.
     "interface": (1, 2, "yes", 1.0, 1.0),
+    "interface-cvff": (1, 3, "yes", 1.0, 1.0),
 }
 
 
@@ -138,6 +139,12 @@ def forcefield_profile_defaults(profile):
         raise ValueError(
             f"Unknown force-field profile '{profile}'. Supported profiles: {supported}"
         ) from exc
+
+
+def _validate_pairs_factor(name, value):
+    """Validate a LAMMPS/GROMACS 1-4 scaling factor supplied by the user."""
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise ValueError(f"--{name.replace('_', '-')} must be finite and between 0 and 1.")
 
 # Known LAMMPS section headers for robust section scanning
 SECTION_HEADERS = (
@@ -1282,6 +1289,7 @@ def build_gromacs_itps_and_gro_from_lammps(
     improper_funct=4,  # 4 for CVFF; Fourier impropers use function 2 automatically
     pairs_funct=1,     # 1=LJ-14, 2=explicit per-pair Coulomb/LJ
     pairs_fudge_qq=None,
+    pairs_fudge_lj=None,
     pairs_method="bfs",
     repeat_residue_blocks=False,
     # Validation
@@ -1324,8 +1332,11 @@ def build_gromacs_itps_and_gro_from_lammps(
         raise ValueError("--dihedral-funct must be 1, 3 (OPLS) or 9.")
     if improper_funct not in (2, 4):
         raise ValueError("--improper-funct must be 2 or 4.")
-    if pairs_fudge_qq is not None and pairs_funct != 2:
-        raise ValueError("--pairs-fudge-qq requires --pairs-funct 2.")
+    for name, value in (("pairs_fudge_qq", pairs_fudge_qq), ("pairs_fudge_lj", pairs_fudge_lj)):
+        if value is not None:
+            _validate_pairs_factor(name, value)
+            if pairs_funct != 2:
+                raise ValueError(f"--{name.replace('_', '-')} requires --pairs-funct 2.")
 
     script = read_lammps_input(lammps_input) if lammps_input is not None else None
 
@@ -1470,7 +1481,12 @@ def build_gromacs_itps_and_gro_from_lammps(
 
     has_charges = any(atom[3] != 0.0 for atom in atoms)
     if script is not None:
-        validate_against_lammps_input(script, defaults, pairs_fudge_qq, has_charges)
+        warning = special_bonds_warning(script, has_charges)
+        if warning:
+            logger.warning(warning)
+        validate_against_lammps_input(
+            script, defaults, pairs_fudge_qq, pairs_fudge_lj, has_charges
+        )
     if has_charges:
         # LAMMPS ignores charges with plain lj/cut; the GROMACS topology keeps them.
         script_style = script["styles"].get("Pair Coeffs") if script else None
@@ -1708,6 +1724,14 @@ def build_gromacs_itps_and_gro_from_lammps(
         "[ atomtypes ]\n",
         "; name at.num mass charge ptype sigma epsilon\n"
     ]
+    if pairs_fudge_lj is not None or pairs_fudge_qq is not None:
+        lj_note = defaults[3] if pairs_fudge_lj is None else pairs_fudge_lj
+        qq_note = defaults[4] if pairs_fudge_qq is None else pairs_fudge_qq
+        ff_lines.insert(
+            3,
+            f"; Explicit [ pairs ] use LJ factor {lj_note:g} and Coulomb factor "
+            f"{qq_note:g} instead of fudgeLJ and fudgeQQ above.\n\n",
+        )
 
     seen_by_name = {}
     for tid in sorted(masses):
@@ -1761,6 +1785,7 @@ def build_gromacs_itps_and_gro_from_lammps(
             mol_lines.append(f"{i:5d} {j:5d} 1\n")
     elif pairs_funct == 2:
         qq_scale = defaults[4] if pairs_fudge_qq is None else pairs_fudge_qq
+        lj_scale = defaults[3] if pairs_fudge_lj is None else pairs_fudge_lj
         comb_rule = int(defaults[1])
         for i, j in pairs:
             atom_i = atom_by_id[i]
@@ -1770,7 +1795,7 @@ def build_gromacs_itps_and_gro_from_lammps(
             sigma, epsilon = combine_pair_lj_parameters(
                 paircoeff[type_i], paircoeff[type_j], comb_rule
             )
-            epsilon *= defaults[3]
+            epsilon *= lj_scale
             mol_lines.append(
                 f"{i:5d} {j:5d} 2 {qq_scale:.6f} {charge_i:.6f} {charge_j:.6f} "
                 f"{sigma:.6f} {epsilon:.8e}\n"
@@ -1995,8 +2020,9 @@ def _parse_pair_modify(words, mix):
 
 
 def _parse_special_bonds(words):
-    """Return (lj, coul) weights; every command starts from zero, as in LAMMPS."""
+    """Return LJ/Coulomb weights and the angle/dihedral keyword values (None if off)."""
     lj = coul = (0.0, 0.0, 0.0)
+    angle = dihedral = None
     i = 1
     while i < len(words):
         keyword = words[i]
@@ -2013,13 +2039,19 @@ def _parse_special_bonds(words):
             lj = weights if keyword != "coul" else lj
             coul = weights if keyword != "lj" else coul
             i += 4
-        elif keyword in ("angle", "dihedral", "one/five") and words[i + 1:i + 2] in (
-            ["no"], ["off"], ["false"]
-        ):
+        elif keyword in ("angle", "dihedral", "one/five"):
+            value = words[i + 1:i + 2]
+            if value not in (["yes"], ["on"], ["true"], ["no"], ["off"], ["false"]):
+                raise ValueError(f"Cannot read '{' '.join(words)}' in the LAMMPS input.")
+            enabled = value[0] if value[0] in ("yes", "on", "true") else None
+            if keyword == "angle":
+                angle = enabled
+            elif keyword == "dihedral":
+                dihedral = enabled
             i += 2
         else:
             raise ValueError(f"Unsupported or unreadable command '{' '.join(words)}' in the LAMMPS input.")
-    return lj, coul
+    return lj, coul, angle, dihedral
 
 
 def read_lammps_input(path):
@@ -2032,6 +2064,8 @@ def read_lammps_input(path):
     pair_style = None
     mix = "geometric"
     special = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    special_angle = special_dihedral = None
+    special_explicit = None
     styles, snapshots, model_commands = {}, [], []
 
     for words in _input_commands(path):
@@ -2064,9 +2098,22 @@ def read_lammps_input(path):
                 raise ValueError("The LAMMPS input has pair_modify before pair_style.")
             mix = _parse_pair_modify(words, mix)
         elif command == "special_bonds":
-            special = _parse_special_bonds(words)
+            special_lj, special_coul, special_angle, special_dihedral = _parse_special_bonds(words)
+            special = (special_lj, special_coul)
+            explicit = set()
+            for word in words[1:]:
+                if word in SPECIAL_BONDS_KEYWORDS or word == "lj/coul":
+                    explicit.update(("lj", "coul"))
+                elif word in ("lj", "coul"):
+                    explicit.add(word)
+            special_explicit = tuple(sorted(explicit))
         elif command in ("run", "minimize", "rerun"):
-            snapshots.append((mix, special, dict(styles)))
+            snapshots.append((
+                mix, special, dict(styles), special_explicit,
+                bool(special_angle), bool(special_dihedral),
+            ))
+            if len(snapshots) == 1:
+                first_tokens = (special_angle, special_dihedral)
         elif command in MODEL_COMMANDS and command not in model_commands:
             model_commands.append(command)
 
@@ -2080,7 +2127,8 @@ def read_lammps_input(path):
             "so there is no single model to compare with."
         )
     if snapshots:
-        mix, special, styles = snapshots[0]
+        mix, special, styles, special_explicit = snapshots[0][:4]
+        special_angle, special_dihedral = first_tokens
     if mix not in ("geometric", "arithmetic"):
         raise ValueError(f"Unsupported 'pair_modify mix {mix}': only geometric and arithmetic are converted.")
     for name, weights in zip(("lj", "coul"), special):
@@ -2089,6 +2137,18 @@ def read_lammps_input(path):
                 f"Unsupported special_bonds {name} weights {weights}: the converter excludes "
                 "1-2 and 1-3 interactions, so the first two must be 0."
             )
+    if special_angle:
+        logger.warning(
+            f"The LAMMPS input uses 'special_bonds angle {special_angle}'. The converter derives "
+            "1-3 exclusions from the bond graph; verify that every affected pair is "
+            "represented by an angle in the data file."
+        )
+    if special_dihedral:
+        logger.warning(
+            f"The LAMMPS input uses 'special_bonds dihedral {special_dihedral}'. The converter derives "
+            "1-4 pairs from the bond graph; verify that every affected pair is represented "
+            "by a dihedral in the data file."
+        )
     if model_commands:
         logger.warning(
             "These commands in the LAMMPS input are not converted and may make its model differ "
@@ -2097,8 +2157,29 @@ def read_lammps_input(path):
         )
     return {
         "mix": mix, "special_lj": list(special[0]), "special_coul": list(special[1]),
-        "styles": styles,
+        "styles": styles, "special_bonds_explicit": special_explicit,
     }
+
+
+def special_bonds_warning(settings, has_charges=True):
+    """Return a warning when zero 1-4 factors may be an unintended reset."""
+    explicit = settings.get("special_bonds_explicit")
+    if explicit is None:
+        return (
+            "The LAMMPS input has no special_bonds command, so LAMMPS omits 1-4 interactions. "
+            "Confirm that this script runs the simulation and is not only a setup script."
+        )
+    missing = {"lj", "coul"} - set(explicit)
+    if not has_charges:
+        missing.discard("coul")
+    if missing:
+        names = " and ".join(name for name in ("lj", "coul") if name in missing)
+        return (
+            f"The final special_bonds command resets the {names} 1-4 factors to zero. "
+            "Confirm that these zero factors are intended and that the script runs the "
+            "simulation rather than only setting up the system."
+        )
+    return None
 
 
 def _merge_styles(labels, script_styles):
@@ -2126,35 +2207,49 @@ def _merge_styles(labels, script_styles):
 def nonbonded_options(settings, has_charges=True):
     """Return the profiles and extra options that reproduce ``read_lammps_input`` settings.
 
-    The 1-4 Coulomb factor is ignored for systems without charges.  Raises ValueError
-    if no profile fits.
+    The 1-4 Coulomb factor is ignored for systems without charges.  If a profile's
+    factors do not fit, explicit function-2 pair options are returned instead.
     """
     rule = 2 if settings["mix"] == "arithmetic" else 3
     lj_14, coul_14 = settings["special_lj"][2], settings["special_coul"][2]
     candidates = [
         name for name, values in FORCEFIELD_PROFILES.items()
-        if values[1] == rule and abs(values[3] - lj_14) <= FUDGE_TOLERANCE
+        if values[1] == rule
     ]
-    if not candidates:
-        raise ValueError(
-            f"No profile matches the LAMMPS input: mix {settings['mix']} with 1-4 LJ factor {lj_14:g} "
-            f"and 1-4 Coulomb factor {coul_14:g}. Without a special_bonds command, LAMMPS uses 0 for both."
-        )
+    lj_profiles = [
+        name for name in candidates
+        if abs(FORCEFIELD_PROFILES[name][3] - lj_14) <= FUDGE_TOLERANCE
+    ]
     exact = [
         name for name in candidates
         if not has_charges or abs(FORCEFIELD_PROFILES[name][4] - coul_14) <= FUDGE_TOLERANCE
     ]
-    if exact:
-        return exact, {}
-    return candidates, {"pairs_funct": 2, "pairs_fudge_qq": coul_14}
+    # Prefer a profile that already has the script's Coulomb factor, but retain
+    # every profile with the same mixing rule when an explicit LJ override is needed.
+    if lj_profiles:
+        profiles = [name for name in lj_profiles if name in exact] or lj_profiles
+    else:
+        profiles = [name for name in candidates if name in exact] or candidates
+    extra = {}
+    if not lj_profiles:
+        extra["pairs_fudge_lj"] = lj_14
+    need_qq = not (any(name in exact for name in lj_profiles) if lj_profiles else exact)
+    if has_charges and need_qq:
+        extra["pairs_fudge_qq"] = coul_14
+    if extra:
+        extra = {"pairs_funct": 2, **extra}
+    return profiles, extra
 
 
-def validate_against_lammps_input(settings, defaults, pairs_fudge_qq=None, has_charges=True):
+def validate_against_lammps_input(
+    settings, defaults, pairs_fudge_qq=None, pairs_fudge_lj=None, has_charges=True
+):
     """Stop if the chosen nonbonded settings differ from the LAMMPS input."""
+    lj_14 = defaults[3] if pairs_fudge_lj is None else pairs_fudge_lj
     coul_14 = defaults[4] if pairs_fudge_qq is None else pairs_fudge_qq
     chosen = {
         "mixing rule": "arithmetic" if defaults[1] == 2 else "geometric",
-        "1-4 LJ factor": defaults[3], "1-4 Coulomb factor": coul_14,
+        "1-4 LJ factor": lj_14, "1-4 Coulomb factor": coul_14,
     }
     script = {
         "mixing rule": settings["mix"], "1-4 LJ factor": settings["special_lj"][2],
@@ -2172,10 +2267,20 @@ def validate_against_lammps_input(settings, defaults, pairs_fudge_qq=None, has_c
         return
     profiles, extra = nonbonded_options(settings, has_charges)
     advice = f"Use --forcefield-profile {' or '.join(profiles)}"
-    if extra:
-        advice += f" with --pairs-funct 2 --pairs-fudge-qq {extra['pairs_fudge_qq']:g}"
-    elif pairs_fudge_qq is not None:
-        advice += " without --pairs-fudge-qq"
+    options = []
+    for key in ("pairs_funct", "pairs_fudge_lj", "pairs_fudge_qq"):
+        if key in extra:
+            options.append(f"--{key.replace('_', '-')} {extra[key]:g}" if key != "pairs_funct"
+                           else "--pairs-funct 2")
+    if options:
+        advice += " with " + " ".join(options)
+    elif pairs_fudge_qq is not None or pairs_fudge_lj is not None:
+        unnecessary = []
+        if pairs_fudge_lj is not None:
+            unnecessary.append("--pairs-fudge-lj")
+        if pairs_fudge_qq is not None:
+            unnecessary.append("--pairs-fudge-qq")
+        advice += " without " + " or ".join(unnecessary)
     raise ValueError(
         f"The selected settings do not match the LAMMPS input: {'; '.join(differences)}. {advice}."
     )
@@ -2266,6 +2371,7 @@ def inspect_lammps_data(infile, total_charge_tolerance=1e-6, lammps_input=None):
         },
         "lammps_input": None,
         "matching_profiles": None,
+        "exact_profiles": None,
         "profiles": {
             name: {
                 "mix": "arithmetic" if values[1] == 2 else "geometric",
@@ -2310,6 +2416,13 @@ def inspect_lammps_data(infile, total_charge_tolerance=1e-6, lammps_input=None):
         extra = {}
         if script is not None:
             report["matching_profiles"], extra = nonbonded_options(script, has_charges)
+            rule = 2 if script["mix"] == "arithmetic" else 3
+            report["exact_profiles"] = [
+                name for name, values in FORCEFIELD_PROFILES.items()
+                if values[1] == rule
+                and abs(values[3] - script["special_lj"][2]) <= FUDGE_TOLERANCE
+                and (not has_charges or abs(values[4] - script["special_coul"][2]) <= FUDGE_TOLERANCE)
+            ]
             report["suggested"].update(extra)
             defaults = forcefield_profile_defaults(report["matching_profiles"][0])
 
@@ -2530,6 +2643,12 @@ Examples:
         help="Per-pair Coulomb scaling for --pairs-funct 2 (default: profile fudgeQQ)"
     )
     parser.add_argument(
+        "--pairs-fudge-lj",
+        type=float,
+        default=None,
+        help="Per-pair Lennard-Jones scaling for --pairs-funct 2 (default: profile fudgeLJ)"
+    )
+    parser.add_argument(
         "--comb-rule",
         type=str,
         choices=["amber", "opls"],
@@ -2545,7 +2664,7 @@ Examples:
         help=(
             "Required nonbonded profile for GROMACS [defaults]; must match pair_modify "
             "mix and special_bonds in the LAMMPS input. "
-            "Choices include amber, glycam, opls, oplsua, uff, and interface. "
+            "Choices include amber, glycam, opls, oplsua, uff, interface, and interface-cvff. "
             "Parameters still come from the LAMMPS data file."
         ),
     )
@@ -2657,6 +2776,7 @@ def main(argv=None):
             improper_funct=args.improper_funct,
             pairs_funct=args.pairs_funct,
             pairs_fudge_qq=args.pairs_fudge_qq,
+            pairs_fudge_lj=args.pairs_fudge_lj,
             pairs_method=args.pairs_method,
             total_charge_tolerance=args.charge_tolerance,
             lammps_input=args.lammps_input,

@@ -58,6 +58,48 @@ class LammpsInputTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.factors(text), expected)
 
+    def test_missing_or_reset_special_bonds_warns_but_explicit_zero_does_not(self):
+        ethanol = engine_validation.ETHANOL_AMBER
+        no_command = self.root / "in.none"
+        no_command.write_text(HEAD)
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
+            self.convert(ethanol, lammps_input=str(no_command),
+                         defaults=lammps2gmx.forcefield_profile_defaults("uff"),
+                         pairs_funct=2, pairs_fudge_lj=0.0, pairs_fudge_qq=0.0)
+        self.assertIn("no special_bonds command", "\n".join(logs.output))
+
+        reset = self.root / "in.reset"
+        reset.write_text(HEAD + "special_bonds angle yes\n")
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
+            self.convert(ethanol, lammps_input=str(reset),
+                         defaults=lammps2gmx.forcefield_profile_defaults("uff"),
+                         pairs_funct=2, pairs_fudge_lj=0.0, pairs_fudge_qq=0.0)
+        self.assertIn("resets the lj and coul 1-4 factors", "\n".join(logs.output))
+
+        explicit = self.root / "in.explicit"
+        explicit.write_text(HEAD + "special_bonds lj/coul 0 0 0\n")
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
+            self.convert(ethanol, lammps_input=str(explicit),
+                         defaults=lammps2gmx.forcefield_profile_defaults("uff"),
+                         pairs_funct=2, pairs_fudge_lj=0.0, pairs_fudge_qq=0.0)
+        self.assertNotIn("special_bonds", "\n".join(logs.output))
+
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / ethanol.data, lammps_input=no_command)
+        self.assertTrue(any("no special_bonds command" in warning for warning in report["warnings"]))
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / ethanol.data, lammps_input=explicit)
+        self.assertFalse(any("special_bonds" in warning for warning in report["warnings"]))
+
+    def test_in_replicate_warns_about_missing_special_bonds(self):
+        case = engine_validation.CASES["silica"]
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / case.data,
+            lammps_input=REPO_ROOT / "examples/upstream_lmp2gro/case2_silica_q4/in.replicate")
+        self.assertTrue(any("no special_bonds command" in warning for warning in report["warnings"]))
+        self.assertEqual(report["exact_profiles"], [])
+        self.assertEqual(set(report["matching_profiles"]), {"amber", "glycam", "interface"})
+
     def test_included_files_are_followed(self):
         (self.root / "settings").write_text("pair_modify mix arithmetic\nspecial_bonds amber\n")
         self.assertEqual(self.factors("include settings\n"), ("arithmetic", 0.5, 5 / 6))
@@ -120,7 +162,6 @@ class LammpsInputTests(unittest.TestCase):
             ("units real\n", "no pair_style"),
             (HEAD + "special_bonds lj/coul 0 0 ${x}\n", "uses a variable"),
             (HEAD + "special_bonds lj/coul 0 0.5 1\n", "1-2 and 1-3"),
-            (HEAD + "special_bonds amber dihedral yes\n", "Unsupported"),
             (HEAD + "pair_modify mix sixthpower\n", "sixthpower"),
             (HEAD + 'if "$x > 1" then "special_bonds amber"\n', "can change"),
             (HEAD + "run 0\nspecial_bonds amber\nrun 0\n", "between runs"),
@@ -138,16 +179,92 @@ class LammpsInputTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.read(text)
 
+    def test_dihedral_yes_is_valid_lammps_syntax(self):
+        for token in ("yes", "on", "true"):
+            with self.subTest(token=token):
+                with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
+                    settings = self.read(HEAD + f"special_bonds amber dihedral {token}\n")
+                self.assertEqual(settings["special_lj"][2], 0.5)
+                self.assertEqual(settings["special_coul"][2], 5 / 6)
+                self.assertIn(f"special_bonds dihedral {token}'", "\n".join(logs.output))
+        for token in ("no", "off", "false"):
+            with self.subTest(token=token), self.assertNoLogs(lammps2gmx.logger, "WARNING"):
+                self.read(HEAD + f"special_bonds amber dihedral {token}\n")
+
+    def test_angle_yes_warns_but_false_values_do_not(self):
+        for token in ("yes", "on", "true"):
+            with self.subTest(token=token), self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
+                self.read(HEAD + f"special_bonds amber angle {token}\n")
+            self.assertIn(f"special_bonds angle {token}'", "\n".join(logs.output))
+        for token in ("no", "off", "false"):
+            with self.subTest(token=token), self.assertNoLogs(lammps2gmx.logger, "WARNING"):
+                self.read(HEAD + f"special_bonds amber angle {token}\n")
+
+    def test_equivalent_graph_keyword_values_do_not_differ_between_runs(self):
+        with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
+            self.read(HEAD + "special_bonds amber angle yes\nrun 0\nspecial_bonds amber angle on\nrun 0\n")
+        self.assertIn("special_bonds angle yes'", "\n".join(logs.output))
+
+    def test_special_bonds_graph_warnings_use_final_command(self):
+        for text in (
+            "special_bonds amber dihedral yes\nspecial_bonds amber\n",
+            "special_bonds amber dihedral yes dihedral no\n",
+        ):
+            with self.subTest(text=text), self.assertNoLogs(lammps2gmx.logger, "WARNING"):
+                self.read(HEAD + text)
+
     def test_script_coefficients_produce_a_warning(self):
         with self.assertLogs(lammps2gmx.logger, "WARNING") as logs:
             self.read(HEAD + "pair_coeff 1 2 0.1 3.0\n")
         self.assertIn("pair_coeff", "\n".join(logs.output))
 
     def test_every_shipped_script_accepts_its_own_profile(self):
-        for name in ("ethanol-amber", "ethanol-uff", "ethanol-interface", "ethanol-oplsua",
-                     "benzene-opls", "mof5", "cellulose"):
+        for name in ("ethanol-amber", "ethanol-uff", "ethanol-interface", "ethanol-interface-cvff", "ethanol-oplsua",
+                     "benzene-opls", "mof5", "silica", "cellulose"):
             with self.subTest(case=name):
                 self.convert(engine_validation.CASES[name])
+
+    def test_silica_has_two_matching_full_geometric_profiles(self):
+        case = engine_validation.CASES["silica"]
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / case.data, lammps_input=REPO_ROOT / case.lammps_input)
+        self.assertEqual(set(report["matching_profiles"]), {"uff", "interface-cvff"})
+        self.assertEqual(set(report["exact_profiles"]), {"uff", "interface-cvff"})
+
+    def test_inspection_distinguishes_exact_and_candidate_profiles(self):
+        amber_script = self.root / "amber.in"
+        amber_script.write_text(HEAD + "pair_modify mix arithmetic\nspecial_bonds amber\n")
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / engine_validation.ETHANOL_AMBER.data, lammps_input=amber_script)
+        self.assertEqual(set(report["matching_profiles"]), {"amber"})
+        self.assertEqual(set(report["exact_profiles"]), {"amber"})
+
+        custom = self.root / "custom.in"
+        custom.write_text(
+            HEAD + "pair_modify mix arithmetic\n"
+            "special_bonds lj 0 0 0.25 coul 0 0 0.6\n")
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / engine_validation.ETHANOL_AMBER.data, lammps_input=custom)
+        self.assertEqual(set(report["matching_profiles"]), {"amber", "glycam", "interface"})
+        self.assertEqual(report["exact_profiles"], [])
+
+        zero = self.root / "zero.in"
+        zero.write_text(HEAD)
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / engine_validation.ETHANOL_AMBER.data, lammps_input=zero)
+        self.assertEqual(set(report["matching_profiles"]), {"opls", "oplsua", "opls-ua", "uff", "interface-cvff"})
+        self.assertEqual(report["exact_profiles"], [])
+
+        uff_zero = self.root / "uff-zero.in"
+        uff_zero.write_text(HEAD + "special_bonds lj 0 0 1 coul 0 0 0\n")
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / engine_validation.ETHANOL_AMBER.data, lammps_input=uff_zero)
+        self.assertEqual(set(report["matching_profiles"]), {"uff", "interface-cvff"})
+        self.assertEqual(report["exact_profiles"], [])
+
+        report = lammps2gmx.inspect_lammps_data(REPO_ROOT / engine_validation.ETHANOL_AMBER.data)
+        self.assertIsNone(report["matching_profiles"])
+        self.assertIsNone(report["exact_profiles"])
 
     def test_wrong_options_stop_and_name_the_right_ones(self):
         ethanol = engine_validation.ETHANOL_AMBER
@@ -164,18 +281,61 @@ class LammpsInputTests(unittest.TestCase):
         script = self.root / "in.uff"
         script.write_text(HEAD + "special_bonds lj 0 0 1 coul 0 0 0\n")
         uff = engine_validation.CASES["ethanol-uff"]
-        with self.assertRaisesRegex(ValueError, "uff with --pairs-funct 2 --pairs-fudge-qq 0"):
+        with self.assertRaisesRegex(ValueError, "uff or interface-cvff with --pairs-funct 2 --pairs-fudge-qq 0"):
             self.convert(uff, lammps_input=str(script))
         self.convert(uff, lammps_input=str(script), pairs_funct=2, pairs_fudge_qq=0.0)
         report = lammps2gmx.inspect_lammps_data(REPO_ROOT / uff.data, lammps_input=script)
-        self.assertEqual(report["matching_profiles"], ["uff"])
+        self.assertEqual(set(report["matching_profiles"]), {"uff", "interface-cvff"})
         self.assertTrue(report["convertible"], report["error"])
         self.assertEqual(report["suggested"]["pairs_fudge_qq"], 0.0)
+
+    def test_nonprofile_pair_factors_are_suggested_and_convert(self):
+        script = self.root / "in.custom"
+        script.write_text(
+            "units real\n"
+            "pair_style lj/cut/coul/long 9\n"
+            "pair_modify mix arithmetic\n"
+            "special_bonds lj 0 0 0.25 coul 0 0 0.6\n"
+        )
+        ethanol = engine_validation.ETHANOL_AMBER
+        with self.assertRaisesRegex(ValueError, "pairs-fudge-lj 0.25.*pairs-fudge-qq 0.6"):
+            self.convert(ethanol, lammps_input=str(script))
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / ethanol.data, lammps_input=script)
+        self.assertEqual(set(report["matching_profiles"]), {"amber", "glycam", "interface"})
+        self.assertEqual(report["suggested"]["pairs_funct"], 2)
+        self.assertEqual(report["suggested"]["pairs_fudge_lj"], 0.25)
+        self.assertEqual(report["suggested"]["pairs_fudge_qq"], 0.6)
+        self.convert(ethanol, lammps_input=str(script), pairs_funct=2,
+                     pairs_fudge_lj=0.25, pairs_fudge_qq=0.6)
+
+    def test_zero_pair_factors_are_suggested(self):
+        script = self.root / "in.zero"
+        script.write_text("units real\npair_style lj/cut/coul/long 9\n")
+        ethanol = engine_validation.ETHANOL_AMBER
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / ethanol.data, lammps_input=script)
+        self.assertEqual(set(report["matching_profiles"]), {"opls", "oplsua", "opls-ua", "uff", "interface-cvff"})
+        self.assertEqual(report["suggested"]["pairs_fudge_lj"], 0.0)
+        self.assertEqual(report["suggested"]["pairs_fudge_qq"], 0.0)
+        self.convert(engine_validation.CASES["ethanol-uff"], lammps_input=str(script),
+                     pairs_funct=2, pairs_fudge_lj=0.0, pairs_fudge_qq=0.0)
+
+    def test_pair_override_is_documented_only_when_used(self):
+        self.convert(engine_validation.ETHANOL_AMBER)
+        self.assertNotIn("Explicit [ pairs ] use", (self.root / "ff.itp").read_text())
+        self.convert(engine_validation.ETHANOL_AMBER, lammps_input=None, pairs_funct=2,
+                     pairs_fudge_lj=0.0, pairs_fudge_qq=0.0)
+        text = (self.root / "ff.itp").read_text()
+        self.assertIn("Explicit [ pairs ] use LJ factor 0 and Coulomb factor 0", text)
 
     def test_coulomb_factor_is_ignored_without_charges(self):
         script = self.root / "in.mof"
         script.write_text("units real\npair_style lj/cut 12\nspecial_bonds lj 0 0 1\n")
         self.convert(engine_validation.MOF5, lammps_input=str(script))
+        report = lammps2gmx.inspect_lammps_data(
+            REPO_ROOT / engine_validation.MOF5.data, lammps_input=script)
+        self.assertFalse(any("resets the coul" in warning for warning in report["warnings"]))
 
     def test_script_styles_are_checked_and_fill_missing_labels(self):
         benzene = engine_validation.BENZENE
@@ -196,8 +356,9 @@ class LammpsInputTests(unittest.TestCase):
         script.write_text(HEAD)
         report = lammps2gmx.inspect_lammps_data(
             REPO_ROOT / "multi_ethanol_data.lammps", lammps_input=script)
-        self.assertFalse(report["convertible"])
-        self.assertIn("No profile matches", report["error"])
+        self.assertTrue(report["convertible"], report["error"])
+        self.assertEqual(report["suggested"]["pairs_fudge_lj"], 0.0)
+        self.assertEqual(report["suggested"]["pairs_fudge_qq"], 0.0)
 
 
 if __name__ == "__main__":

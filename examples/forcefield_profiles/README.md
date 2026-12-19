@@ -35,6 +35,18 @@ python lammps2gmx.py \
   --residue-sizes 9 \
   --residue-counts 10 \
   --residue-names ETH \
+  --forcefield-profile interface-cvff \
+  --forcefield-out examples/forcefield_profiles/interface_cvff_forcefield.itp \
+  --itp-out examples/forcefield_profiles/interface_cvff_ethanol.itp \
+  --topol-out examples/forcefield_profiles/interface_cvff_topol.top \
+  --gro-out examples/forcefield_profiles/interface_cvff_system.gro
+
+python lammps2gmx.py \
+  --infile multi_ethanol_data.lammps \
+  --molecule ETHANOL \
+  --residue-sizes 9 \
+  --residue-counts 10 \
+  --residue-names ETH \
   --forcefield-profile oplsua \
   --forcefield-out examples/forcefield_profiles/oplsua_forcefield.itp \
   --itp-out examples/forcefield_profiles/oplsua_ethanol.itp \
@@ -46,7 +58,8 @@ The generated `[ defaults ]` lines are:
 
 ```text
 UFF-style:       1 3 yes 1.0 1.0
-Interface-style: 1 2 yes 1.0 1.0
+CHARMM-Interface-style: 1 2 yes 1.0 1.0
+CVFF-Interface-style: 1 3 yes 1.0 1.0
 OPLS-UA-style:   1 3 yes 0.125 0.5
 ```
 

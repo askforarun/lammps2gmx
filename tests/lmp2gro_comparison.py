@@ -4,7 +4,7 @@ Download lmp2gro separately; results in the manuscript used commit
 94629d679b343909da30e08a8193109f83d7af59.  It needs numpy, scipy and pandas, so a
 different Python interpreter can be named for it:
 
-    LAMMPS_EXE=/path/to/lmp python3 tests/lmp2gro_comparison.py /path/to/lmp2gro \\
+    LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx python3 tests/lmp2gro_comparison.py /path/to/lmp2gro \\
         --python /path/to/python
 
 ``--halve-angles`` divides the Fourier-angle constants by two before the run, to
@@ -79,9 +79,6 @@ def compare(name, source, python, halve_angles, lammps, gmx):
 
         no_pairs = re.sub(r"(?m)^special_bonds.*$", "special_bonds lj/coul 0 0 0", shipped)
         variants = {"1-4 factor 1": shipped, "1-4 factor 0": no_pairs}
-        if "mix arithmetic" in shipped:
-            variants["1-4 factor 0, geometric mixing"] = no_pairs.replace(
-                "mix arithmetic", "mix geometric")
         for label, script in variants.items():
             input_path.write_text(script)
             reference, reference_forces = ev._run_lammps(lammps, input_path)

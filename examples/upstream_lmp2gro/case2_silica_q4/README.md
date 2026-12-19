@@ -39,6 +39,15 @@ lmp < in.replicate
 
 The output file is `replicated_Q4.data`. Both the input and output are available in the `case2_files` folder.
 
+For the `lammps2gmx` single-point validation, the CVFF-INTERFACE source file is
+used as the mixing-rule authority: it specifies geometric mixing. The shipped
+`in.replicate` script uses arithmetic mixing while replicating the cell, so that
+line is not used as evidence for the validation profile. The CVFF source does not
+document a `special_bonds` 1-4 factor. [Discover forcefield documentation](https://www.uoxray.uoregon.edu/local/manuals/biosym/discovery/Btcl/Commands/forcefield.html) documents 1-4 scaling
+as an AMBER-specific control, so full 1-4 interactions are used as the
+CVFF/Discover-compatible convention and checked against the force comparison;
+they are not a documented INTERFACE-FF CVFF setting.
+
 ---
 
 ## Step 1 - Utilizing lmp2gro

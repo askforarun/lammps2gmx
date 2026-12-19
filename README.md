@@ -13,6 +13,14 @@
 
 Convert a LAMMPS data file (with force field parameters in the `* Coeffs` sections) into GROMACS topology (`.itp`/`.top`) and coordinate (`.gro`) files.
 
+## Why lammps2gmx
+
+- Writes bond-graph-derived 1-4 pairs with the selected scaling factors. In the tested `lmp2gro` commit `94629d6` (30 October 2026), no `[ pairs ]` section is written; these interactions supply about half of the MOF-5 total energy.
+- `--lammps-input` checks units, styles, Lennard-Jones mixing, and 1-4 factors against the LAMMPS script.
+- The validation workflow compares total and component energies, including Lennard-Jones and Coulomb terms, and Cartesian forces against LAMMPS.
+- UFF impropers are within 2% on distorted MOF-5; the tested `lmp2gro` topology is 41% low for that case.
+- The converter uses only the Python standard library and stops on labelled unsupported styles. See [Validation](#validation) and the documented [limitations](#limitations).
+
 ## 🚀 Quick Start
 
 ```bash
@@ -47,9 +55,11 @@ python lammps2gmx.py --infile multi_ethanol_data.lammps \
   --lammps-input example_lammps_input.lmp --inspect
 ```
 
-The output says whether the file converts and why not, which profiles match the LAMMPS
-script, and which residue sizes and counts follow the molecule IDs. Add `--json` to a
-conversion to get its result or error as one JSON object.
+The output says whether the file converts and why not, which exact profiles and mixing-rule
+candidates match the LAMMPS script, any suggested 1-4 overrides, and which residue sizes and counts follow the molecule
+IDs. It also reports warnings, including a missing or reset `special_bonds` command that
+requires user confirmation. Add `--json` to a conversion to get its result or error as one
+JSON object.
 
 [AGENTS.md](https://github.com/askforarun/lammps2gmx/blob/main/AGENTS.md) gives an agent the
 full procedure, including when to stop and ask. Without a LAMMPS script the profile cannot be
@@ -69,7 +79,6 @@ determined, so an agent should ask rather than guess. These options need version
   - [Core Options](#core-options)
   - [Output Control](#output-control)
   - [Residue Assignment](#residue-assignment)
-  - [Function Types](#function-types-gromacs-funct-column)
   - [What It Generates](#what-it-generates)
   - [Unit Conversions](#unit-conversions)
 - [Requirements & Installation](#requirements--installation)
@@ -238,7 +247,21 @@ matches `pair_modify mix` and `special_bonds` in your LAMMPS input script:
 | `opls` | `3` | `0.5` | `0.5` | LAMMPS geometric mixing + `special_bonds ... coul 0.5` |
 | `oplsua` | `3` | `0.125` | `0.5` | OPLS-UA peptide convention (Tinker `oplsua.prm`): geometric mixing + `special_bonds lj 0 0 0.125 coul 0 0 0.5` |
 | `uff` | `3` | `1.0` | `1.0` | UFF-style nonbonded scaling profile |
-| `interface` | `2` | `1.0` | `1.0` | INTERFACE-FF silica convention: arithmetic mixing and full 1-4 interactions |
+| `interface` | `2` | `1.0` | `1.0` | CHARMM-INTERFACE convention: arithmetic mixing and full 1-4 interactions |
+| `interface-cvff` | `3` | `1.0` | `1.0` | CVFF-INTERFACE silica fixture: geometric mixing and full 1-4 interactions |
+
+The INTERFACE-FF distinctions follow the v1.5 release files
+`cvff_interface_v1_5.frc` and `charmm27_interface_v1_5.prm`; those files are
+not bundled with this project. The CVFF file specifies geometric mixing; its
+1-4 setting is not documented. Full 1-4 interactions are used as a
+CVFF/Discover-compatible convention and checked against the silica force
+comparison. The silica validation deliberately follows the CVFF
+source file's geometric rule, not the arithmetic `pair_modify mix arithmetic`
+line in the upstream `in.replicate` script, which only replicates the cell.
+
+`uff` and `interface-cvff` currently write identical GROMACS `[ defaults ]` values.
+Either profile therefore gives the same topology for those settings; the names record
+the origin of the parameters.
 
 Add `--lammps-input in.lammps` to check the choice. The conversion then stops if the
 mixing rule, 1-4 factors, units or styles in the script do not match, and names the profile
@@ -259,35 +282,49 @@ per-pair Coulomb scaling factor and explicit pair parameters, while
 `[ pairs_nb ]` replaces the normal nonbonded interaction using unscaled
 parameters. The latter is primarily intended for free-energy topologies and
 must be accompanied by exclusions for the listed pairs. With
-`--pairs-funct 2`, the converter writes explicit pair sigma/epsilon values,
-applies the profile `fudgeLJ`, and uses one configured Coulomb scale for the
-conversion. The current CLI does not accept a per-pair scale map, so mixed
+`--pairs-funct 2`, the converter writes explicit pair sigma/epsilon values and
+uses the profile factors unless they are overridden. `--pairs-fudge-lj` and
+`--pairs-fudge-qq` replace those factors for all
+explicit pairs; both require `--pairs-funct 2` and accept finite values from 0 through 1.
+Explicit `[ pairs ]` records are still written when either factor is zero, so the
+choice remains visible. The current CLI does not accept a per-pair scale map, so mixed
 AMBER/GLYCAM scaling is not yet supported by this mode. `[ pairs_nb ]` is not
 emitted. LAMMPS `special_bonds` values for 1-2 and 1-3 interactions remain
 exclusions in the generated topology.
+
+| 1-4 rule | Supported |
+|----------|-----------|
+| Standard AMBER, GLYCAM, OPLS, OPLS-UA, UFF or INTERFACE-FF rule | Yes, by profile |
+| Any other single pair of factors from 0 to 1, including 0 and 0 | Yes, with `--pairs-funct 2`, `--pairs-fudge-lj` and `--pairs-fudge-qq` |
+| Different factors within one system, such as AMBER with GLYCAM | No |
+| CHARMM dihedrals with a nonzero 1-4 weight | No; the conversion stops |
 
 GLYCAM is intentionally separate from the general AMBER profile: its
 parameterization uses unscaled 1-4 Lennard-Jones and Coulomb interactions
 (`fudgeLJ = 1.0`, `fudgeQQ = 1.0`). A mixed AMBER-plus-GLYCAM system needs
 different scaling for different parts of the topology; one global `[ defaults ]`
-line cannot express that, so use explicit per-pair parameters or separate
-topology components and validate the mixed scaling independently.
+line cannot express that. This converter cannot write a mixed per-pair scale map,
+so the topology must be edited and validated separately.
 
 Notes:
 - `amber`, `glycam`, and `interface` use arithmetic LJ mixing (`comb-rule 2`): `σ_ij = (σ_i + σ_j)/2`, `ε_ij = sqrt(ε_i * ε_j)`.
-- `opls`, `oplsua`, and `uff` use geometric LJ mixing (`comb-rule 3`): `σ_ij = sqrt(σ_i * σ_j)`, `ε_ij = sqrt(ε_i * ε_j)`.
-- `fudgeLJ` is `0.5` for `amber` and `opls`, `0.125` for `oplsua`, and `1.0` for `glycam`, `uff`, and `interface`.
+- `opls`, `oplsua`, `uff`, and `interface-cvff` use geometric LJ mixing (`comb-rule 3`): `σ_ij = sqrt(σ_i * σ_j)`, `ε_ij = sqrt(ε_i * ε_j)`.
+- `fudgeLJ` is `0.5` for `amber` and `opls`, `0.125` for `oplsua`, and `1.0` for `glycam`, `uff`, `interface`, and `interface-cvff`.
 - `uff` keeps full 1-4 Lennard-Jones and Coulomb interactions. The Lennard-Jones factor matches `cif2lammps`, which generated the MOF-5 file. For charged models, however, `cif2lammps` writes `special_bonds lj 0.0 0.0 1.0 coul 0.0 0.0 0.0`. Convert those with `--forcefield-profile uff --pairs-funct 2 --pairs-fudge-qq 0`.
-- `interface` was chosen for the silica file, which does not state its `special_bonds` setting. With full 1-4 interactions the RMS force on that structure is 25 kJ/mol/nm; without them it is 508 kJ/mol/nm, so the structure appears to have been prepared with them.
+- `interface-cvff` is used for the INTERFACE-FF CVFF silica fixture. Its CVFF source file specifies geometric mixing. [Discover forcefield documentation](https://www.uoxray.uoregon.edu/local/manuals/biosym/discovery/Btcl/Commands/forcefield.html) describes 1-4 scaling as an AMBER-specific control, while the CVFF source does not document a `special_bonds` setting. Full 1-4 interactions are therefore used as the CVFF/Discover-compatible convention and checked against the RMS force on the structure (24.6 kJ/mol/nm with them versus 508 kJ/mol/nm without them).
 - `oplsua` used `fudgeLJ = 0.5` in earlier versions. If your united-atom model scales both 1-4 terms by 0.5, use the `opls` profile.
-- `interface` matches the arithmetic-mixing silica fixture in this repository. Users should check the mixing rule of the selected INTERFACE-FF variant before use.
-- `uff` and `interface` select GROMACS `[ defaults ]` settings only. They do not provide bundled parameter tables; masses, pair coefficients, and bonded coefficients must still come from the LAMMPS data file.
+- `interface` matches the arithmetic-mixing CHARMM-INTERFACE convention. Users should check the mixing rule of the selected INTERFACE-FF variant before use.
+- `uff`, `interface`, and `interface-cvff` select GROMACS `[ defaults ]` settings only. They do not provide bundled parameter tables; masses, pair coefficients, and bonded coefficients must still come from the LAMMPS data file.
 - The older `--comb-rule amber|opls` option remains supported as a compatibility alias, but it cannot be combined with `--forcefield-profile`. `opls` now uses geometric mixing (`comb-rule 3`); earlier versions wrote `comb-rule 2`.
 
 ---
 
 ## Platform Compatibility
 Tested on macOS with Python 3.13. The converter uses only the Python standard library, but other platforms and Python versions have not been tested.
+
+## Limitations
+
+The converter supports orthogonal boxes and `real` units, and UFF improper conversion uses a small-angle approximation. Profiles define mixing and 1-4 conventions; they are not bundled force-field parameter databases. See the [Validation](#validation) section for measured energy and force comparisons.
 
 ## Related Converter Comparison
 
@@ -300,7 +337,7 @@ database; in many cases it translates parameters already present in the input.
 |-----------|------------------|--------------------------------------------|----------------------------|-----------------------------|
 | InterMol | Multi-engine: GROMACS, LAMMPS, Desmond, AMBER, CHARMM | General engine-format interoperability; AMBER conversions can use GROMACS/ParmEd pathways | Engine-specific mappings and conversion checks; broad framework rather than a materials-specific LAMMPS-to-GROMACS workflow | No general UFF, INTERFACE-FF, GLYCAM, or OPLS-UA database claimed |
 | GRO2LAM | GROMACS to LAMMPS | Common GROMACS topology/force-field inputs; demonstrated for nanotube, iron-oxide, and solvated-protein systems | Translates GROMACS functional forms into LAMMPS inputs through a GUI-centered workflow | No; it consumes GROMACS parameters |
-| `lmp2gro` | LAMMPS to GROMACS, especially periodic systems | UFF MOF-5 and INTERFACE-FF silica are demonstrated; other styles depend on input coefficients and supported mappings | Supports direct mappings and fitted forms, including Fourier-angle fitting to a GROMACS-compatible form | No; it consumes the LAMMPS data-file coefficients |
+| `lmp2gro` | LAMMPS to GROMACS, especially periodic systems | UFF MOF-5 and CVFF-INTERFACE silica are demonstrated; other styles depend on input coefficients and supported mappings | Supports direct mappings and fitted forms, including Fourier-angle fitting to a GROMACS-compatible form | No; it consumes the LAMMPS data-file coefficients |
 | `lammps2gmx` | LAMMPS to GROMACS, including molecular, materials, and periodic fixtures | Explicit profiles for AMBER, GLYCAM, OPLS, OPLS-UA, UFF, and INTERFACE-FF; coefficients remain sourced from LAMMPS data | Direct mappings for supported styles; exact Fourier-angle mapping where representable and a small-angle harmonic mapping for UFF impropers | No complete bundled parameter databases; profile defaults define mixing/scaling only |
 
 The distinctive scope of `lammps2gmx` is therefore validation and explicit
@@ -329,7 +366,7 @@ apply to that commit and these inputs:
 | INTERFACE-FF ethanol | `KeyError: 'fourier'` while reading dihedral coefficients |
 | OPLS-UA ethanol | `KeyError: 'fourier'` while reading dihedral coefficients |
 | UFF MOF-5 | `KeyError: 'fourier'` while reading angle coefficients |
-| INTERFACE-FF silica | `KeyError: 'harmonic'` while reading dihedral coefficients |
+| CVFF-INTERFACE silica | `KeyError: 'harmonic'` while reading dihedral coefficients |
 | OPLS benzene | `IndexError: list index out of range` while reading dihedral coefficients |
 
 The other cellulose energy terms match LAMMPS. The written bond constants equal
@@ -341,21 +378,29 @@ the mixing rule and `special_bonds` directly; `lammps2gmx` needs a profile for t
 
 lmp2gro commit `94629d679b343909da30e08a8193109f83d7af59` was run on the MOF-5 and
 silica fixtures, and its topologies were evaluated at the same coordinates as
-`lammps2gmx`. It writes no `[ pairs ]` section, so 1-4 interactions are omitted
-(LAMMPS `special_bonds lj/coul 0 0 0`; the inputs here use `0 0 1`).
+`lammps2gmx`. It writes no `[ pairs ]` section, so 1-4 interactions are omitted.
+For the CVFF-INTERFACE silica fixture, the geometric-mixing comparison gives a
+2046% RMS force difference with LAMMPS factor 1 and 0.02% with factor 0. The
+published lmp2gro paper and supporting information validate bonded energy components
+over trajectories with `mdrun -rerun`; they do not report force, LJ, or Coulomb
+comparisons or discuss 1-4 interactions.
 
 | Fixture | lmp2gro result with 1-4 interactions also omitted in LAMMPS |
 |---------|-------------------------------------------------------------|
 | Silica | RMS force difference 0.02% (geometric mixing) |
 | MOF-5 | Bond, dihedral, and LJ energies match; angle energy is 18745.4 kJ/mol against 9372.6 in LAMMPS |
 
-The MOF-5 Fourier-angle constants are twice the required value; halving them
-reduces the RMS force difference from 83.7% to 0.13%. Reproduce these results with
+The MOF-5 Fourier-angle constants are twice the required value in the tested
+public code since commit `98f9e02` (15 June 2026); the published constants are
+not doubled. Halving the doubled constants reduces the RMS force difference from
+83.7% to 0.13%. The supporting information's Figure S8 already shows improper
+energies about 40% below LAMMPS; the distorted-structure result is 41% low.
+Reproduce these results with
 a separate lmp2gro checkout (it needs numpy, scipy, and pandas; silica can take over
 20 minutes):
 
 ```bash
-LAMMPS_EXE=/path/to/lmp python3 tests/lmp2gro_comparison.py /path/to/lmp2gro \
+LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx python3 tests/lmp2gro_comparison.py /path/to/lmp2gro \
   --python /path/to/python
 ```
 
@@ -374,7 +419,7 @@ python lammps2gmx.py --help
 | `--infile` | Input LAMMPS data file | Required |
 | `--molecule` | Molecule name for `.itp` | `MOL` |
 | `--system` | System name for topology | `SYSTEM` |
-| `--forcefield-profile` | Nonbonded profile: `amber`, `glycam`, `opls`, `oplsua`, `uff`, or `interface` | Required (or `--comb-rule`) |
+| `--forcefield-profile` | Nonbonded profile: `amber`, `glycam`, `opls`, `oplsua`, `uff`, `interface`, or `interface-cvff` | Required (or `--comb-rule`) |
 | `--lammps-input` | LAMMPS input script of the source simulation; the conversion stops if it does not match the selected options | Not set |
 | `--comb-rule` | Deprecated compatibility alias for the `amber` or `opls` profile | Not set |
 | `--gro-out` | Output coordinate file | `system.gro` |
@@ -382,6 +427,9 @@ python lammps2gmx.py --help
 | `--itp-out` | Output molecule topology | `<molecule>.itp` |
 | `--topol-out` | Output topology file | `topol.top` |
 | `--charge-tolerance` | Largest accepted net charge (e) | `1e-6` |
+| `--pairs-funct` | GROMACS 1-4 pair function: 1=global scaling, 2=explicit per-pair parameters | `1` |
+| `--pairs-fudge-lj` | LJ factor for explicit function-2 pairs; requires `--pairs-funct 2`, range 0 to 1 | Profile `fudgeLJ` |
+| `--pairs-fudge-qq` | Coulomb factor for explicit function-2 pairs; requires `--pairs-funct 2`, range 0 to 1 | Profile `fudgeQQ` |
 
 ### Output Control
 | Option | Description | Default |
@@ -671,6 +719,17 @@ build_gromacs_itps_and_gro_from_lammps(
 )
 ```
 
+For a non-profile 1-4 rule, use explicit function-2 pairs and supply both factors:
+
+```python
+build_gromacs_itps_and_gro_from_lammps(
+    infile="multi_ethanol_data.lammps",
+    defaults=forcefield_profile_defaults("amber"),
+    residue_block_sizes=(9,), residue_block_counts=(10,), residue_block_names=("ETH",),
+    pairs_funct=2, pairs_fudge_lj=0.25, pairs_fudge_qq=0.6,
+)
+```
+
 ### Energy Validation API
 
 The engine-specific commands remain separate from the comparison logic. Parse
@@ -898,7 +957,8 @@ values converted from kJ/mol to kcal/mol.
 | Profile | LAMMPS total (kcal/mol) | GROMACS total (kcal/mol) | Difference |
 |---------|-------------------------:|--------------------------:|-----------:|
 | UFF-style | -69.5577 | -69.5575 | 0.0002 |
-| Interface-style | -69.1948 | -69.1946 | 0.0002 |
+| CVFF-INTERFACE-style | -69.5577 | -69.5575 | 0.0002 |
+| CHARMM-INTERFACE-style | -69.1948 | -69.1946 | 0.0002 |
 | OPLS-UA-style | -22.2020 | -22.2018 | 0.0002 |
 
 The bonded terms matched within the displayed precision. The profile inputs
@@ -913,8 +973,8 @@ or OPLS-UA parameterization.
 
 The repository includes selected fixtures from the MIT-licensed upstream
 `lmp2gro` project in `examples/upstream_lmp2gro/`. They cover MOF-5 / IRMOF-1
-with UFF-based parameters and a silica Q4 surface with INTERFACE-FF-based
-parameters. See `examples/upstream_lmp2gro/NOTICE.md` for the source revision,
+with UFF-based parameters and a silica Q4 surface with CVFF-INTERFACE parameters.
+See `examples/upstream_lmp2gro/NOTICE.md` for the source revision,
 attribution, and provenance boundaries. The original case tutorials are kept
 with each fixture set; generated outputs should be written outside the fixture
 directories.
@@ -937,21 +997,25 @@ Both runs used 1-2 and 1-3 exclusions and full 1-4 interactions.
 |---------|-----------------:|------------------:|-----------:|--------------------:|
 | MOF-5 / UFF | 25741.5 kJ/mol | 25736.7 kJ/mol | -4.9 kJ/mol | -0.019% |
 | MOF-5 / UFF, distorted | 44204.9 kJ/mol | 44217.0 kJ/mol | +12.0 kJ/mol | +0.027% |
-| Silica Q4 / INTERFACE-FF | -4937769.8 kJ/mol | -4937250.5 kJ/mol | +519.3 kJ/mol | +0.011% |
+| Silica Q4 / CVFF-INTERFACE | -4937723.8 kJ/mol | -4937203.5 kJ/mol | +520.3 kJ/mol | +0.011% |
 | Cellulose I-beta / GLYCAM06j-1 | 56618.3 kJ/mol | 56616.2 kJ/mol | -2.1 kJ/mol | -0.004% |
 
-Both engines use the same LJ mixing, cutoffs, unshifted potentials, and matched
+The silica fixture uses geometric LJ mixing and full 1-4 interactions. The
+CVFF-INTERFACE source file specifies geometric mixing, but does not document a
+`special_bonds` 1-4 factor. The [Discover forcefield documentation](https://www.uoxray.uoregon.edu/local/manuals/biosym/discovery/Btcl/Commands/forcefield.html)
+describes 1-4 scaling as an AMBER-specific control, so full 1-4 interactions are used as the
+CVFF/Discover-compatible convention and checked against the force comparison. Both engines use the same cutoffs, unshifted potentials, and matched
 long-range Coulomb settings (PPPM in LAMMPS and PME in GROMACS). GROMACS values
 use the generated `.gro` file, mixed precision, and one CPU thread. Reproduce
 every table in this section, term by term, with:
 
 ```bash
-LAMMPS_EXE=/path/to/lmp python3 tests/engine_validation.py
+LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx python3 tests/engine_validation.py
 ```
 
 The script also compares every force component, at identical coordinates. RMS
 differences relative to the RMS LAMMPS force are 0.01% (MOF-5), 0.10% (distorted
-MOF-5), 0.39% (silica), and 0.01% (cellulose). The distorted MOF-5 error comes
+MOF-5), 0.40% (silica), and 0.01% (cellulose). The distorted MOF-5 error comes
 from the harmonic improper approximation; its largest component error is
 34 kJ/mol/nm.
 
@@ -963,8 +1027,7 @@ from the harmonic improper approximation; its largest component error is
   the small-angle improper mapping.
 - **Silica:** the difference is mixed-precision summation, not the topology.
   The 1-4 (-1.2e7 kJ/mol) and short-range (+6.7e6 kJ/mol) Coulomb sums largely
-  cancel, and the GROMACS total changes with thread count, from -4937250.5 (one
-  thread) to -4937765 kJ/mol (four threads). Coordinate rounding changes it by
+  cancel, and the GROMACS total changes with thread count. Coordinate rounding changes it by
   less than 40 kJ/mol. The LJ terms agree to 0.002%.
 
 **OPLS → RB conversion formulas used:**
@@ -1027,7 +1090,7 @@ cd lammps2gmx
 # Test with example files
 python lammps2gmx.py --infile multi_ethanol_data.lammps --forcefield-profile amber --residue-sizes 9 --residue-counts 10 --residue-names ETH
 # Run regression tests (cross-engine tests are skipped without LAMMPS and GROMACS)
-LAMMPS_EXE=/path/to/lmp python3 -m unittest discover -s tests -v
+LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx python3 -m unittest discover -s tests -v
 ```
 
 ---

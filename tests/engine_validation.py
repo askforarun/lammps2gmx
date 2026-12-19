@@ -7,7 +7,7 @@ whose LAMMPS coordinates are first rounded to 0.001 Angstrom, the precision of t
 Every case uses the input files shipped in the repository, copied to a
 temporary directory so that no generated files are left behind.
 
-    LAMMPS_EXE=/path/to/lmp python3 tests/engine_validation.py
+    LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx python3 tests/engine_validation.py
 
 The GROMACS energy is also evaluated without coordinate rounding, which shows how
 much of each difference comes from the .gro file.
@@ -63,6 +63,7 @@ class Case:
     dihedral_funct: int = 1
     pairs_funct: int = 1
     pairs_fudge_qq: Optional[float] = None
+    pairs_fudge_lj: Optional[float] = None
     special_bonds: Optional[str] = None  # override the LAMMPS setting
     distort: float = 0.0  # maximum random displacement per axis, Angstrom
     improper_all: Optional[int] = None  # override the LAMMPS improper "all" flag
@@ -102,8 +103,22 @@ CASES = {case.name: case for case in (
     Case("ethanol-uff-no-coulomb14", lammps_input=PROFILES + "uff_lammps.in", profile="uff",
          pairs_funct=2, pairs_fudge_qq=0.0,
          special_bonds="lj 0.0 0.0 1.0 coul 0.0 0.0 0.0", **ETHANOL),
+    Case("ethanol-amber-custom-pairs", lammps_input="example_lammps_input.lmp",
+         profile="amber", pairs_funct=2, pairs_fudge_lj=0.25, pairs_fudge_qq=0.6,
+         special_bonds="lj 0.0 0.0 0.25 coul 0.0 0.0 0.6", **ETHANOL),
+    Case("ethanol-amber-zero-pairs", lammps_input="example_lammps_input.lmp",
+         profile="amber", pairs_funct=2, pairs_fudge_lj=0.0, pairs_fudge_qq=0.0,
+         special_bonds="lj 0.0 0.0 0.0 coul 0.0 0.0 0.0", **ETHANOL),
+    Case("ethanol-uff-custom-pairs", lammps_input=PROFILES + "uff_lammps.in", profile="uff",
+         pairs_funct=2, pairs_fudge_lj=0.25, pairs_fudge_qq=0.6,
+         special_bonds="lj 0.0 0.0 0.25 coul 0.0 0.0 0.6", **ETHANOL),
+    Case("ethanol-uff-zero-pairs", lammps_input=PROFILES + "uff_lammps.in", profile="uff",
+         pairs_funct=2, pairs_fudge_lj=0.0, pairs_fudge_qq=0.0,
+         special_bonds="lj 0.0 0.0 0.0 coul 0.0 0.0 0.0", **ETHANOL),
     Case("ethanol-interface", lammps_input=PROFILES + "interface_lammps.in",
          profile="interface", **ETHANOL),
+    Case("ethanol-interface-cvff", lammps_input=PROFILES + "interface_cvff_lammps.in",
+         profile="interface-cvff", **ETHANOL),
     Case("ethanol-oplsua", lammps_input=PROFILES + "oplsua_lammps.in",
          profile="oplsua", **ETHANOL),
     Case("ethanol-oplsua-pairs2", lammps_input=PROFILES + "oplsua_lammps.in",
@@ -122,7 +137,7 @@ CASES = {case.name: case for case in (
     replace(MOF5, name="mof5-distorted", distort=0.05),
     replace(MOF5, name="mof5-distorted-all0", distort=0.05, improper_all=0),
     Case("silica", SILICA + "replicated_Q4.data", SILICA + "silica_single_point.in",
-         SILICA + "silica_single_point.mdp", "interface", (14112, 1, "SIL")),
+         SILICA + "silica_single_point.mdp", "interface-cvff", (14112, 1, "SIL")),
     Case("cellulose", CELLULOSE + "system.data", CELLULOSE + "in.cellulose",
          CELLULOSE + "cellulose_single_point.mdp", "glycam", (2016, 1, "CEL")),
 )}
@@ -288,6 +303,7 @@ def convert_case(case, root):
         residue_block_names=(name,),
         dihedral_funct=case.dihedral_funct, pairs_funct=case.pairs_funct,
         pairs_fudge_qq=case.pairs_fudge_qq,
+        pairs_fudge_lj=case.pairs_fudge_lj,
         write_sorted_infile_copy=False,
     )
     return out

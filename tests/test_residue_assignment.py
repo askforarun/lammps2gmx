@@ -37,7 +37,7 @@ class ResidueBlockTests(unittest.TestCase):
         angle = [item for item in report.components if item.name == "Angle"][0]
         self.assertFalse(angle.passed)
 
-    def test_forcefield_profiles_define_uff_and_interface_defaults(self):
+    def test_forcefield_profiles_define_interface_variants(self):
         self.assertEqual(
             lammps2gmx.forcefield_profile_defaults("uff"),
             (1, 3, "yes", 1.0, 1.0),
@@ -45,6 +45,10 @@ class ResidueBlockTests(unittest.TestCase):
         self.assertEqual(
             lammps2gmx.forcefield_profile_defaults("interface"),
             (1, 2, "yes", 1.0, 1.0),
+        )
+        self.assertEqual(
+            lammps2gmx.forcefield_profile_defaults("interface-cvff"),
+            (1, 3, "yes", 1.0, 1.0),
         )
         self.assertEqual(
             lammps2gmx.forcefield_profile_defaults("oplsua"),
@@ -477,6 +481,15 @@ class UnsupportedInputTests(unittest.TestCase):
             ({"dihedral_funct": 2}, "--dihedral-funct"),
             ({"improper_funct": 9}, "--improper-funct"),
             ({"pairs_fudge_qq": 0.5}, "requires --pairs-funct 2"),
+            ({"pairs_fudge_lj": 0.5}, "requires --pairs-funct 2"),
+            ({"pairs_funct": 2, "pairs_fudge_lj": -0.1}, "finite and between 0 and 1"),
+            ({"pairs_funct": 2, "pairs_fudge_lj": 1.1}, "finite and between 0 and 1"),
+            ({"pairs_funct": 2, "pairs_fudge_lj": float("nan")}, "finite and between 0 and 1"),
+            ({"pairs_funct": 2, "pairs_fudge_lj": float("inf")}, "finite and between 0 and 1"),
+            ({"pairs_funct": 2, "pairs_fudge_qq": -0.1}, "finite and between 0 and 1"),
+            ({"pairs_funct": 2, "pairs_fudge_qq": 1.1}, "finite and between 0 and 1"),
+            ({"pairs_funct": 2, "pairs_fudge_qq": float("nan")}, "finite and between 0 and 1"),
+            ({"pairs_funct": 2, "pairs_fudge_qq": float("inf")}, "finite and between 0 and 1"),
         ):
             with self.subTest(options=options):
                 with self.assertRaisesRegex(ValueError, message):
