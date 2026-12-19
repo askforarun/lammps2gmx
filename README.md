@@ -242,7 +242,7 @@ matches `pair_modify mix` and `special_bonds` in your LAMMPS input script:
 
 | Preset | `comb-rule` | `fudgeLJ` | `fudgeQQ` | Typical match |
 |--------|-------------|-----------|-----------|---------------|
-| `amber` | `2` | `0.5` | `0.8333` | LAMMPS `pair_modify mix arithmetic` + `special_bonds ... coul 0.8333` |
+| `amber` | `2` | `0.5` | `0.8333333` | LAMMPS `pair_modify mix arithmetic` + `special_bonds amber` (5/6 for Coulomb; 0.8333 is also accepted) |
 | `glycam` | `2` | `1.0` | `1.0` | GLYCAM unscaled 1-4 interactions |
 | `opls` | `3` | `0.5` | `0.5` | LAMMPS geometric mixing + `special_bonds ... coul 0.5` |
 | `oplsua` | `3` | `0.125` | `0.5` | OPLS-UA peptide convention (Tinker `oplsua.prm`): geometric mixing + `special_bonds lj 0 0 0.125 coul 0 0 0.5` |
@@ -896,8 +896,8 @@ echo "1 2 3 4 5 6 7 8" | gmx energy -f md.edr -o energy.xvg
 | Angle | 2.475 | 10.356 | 2.475 | ✅ |
 | Dihedral | 0.015 | 0.064 | 0.015 | ✅ |
 | LJ | -2.656 | -11.111 | -2.656 | ✅ |
-| Coulomb | -55.164 | -230.80 | -55.16 | ✅ |
-| **Total** | -54.22 | -226.84 | -54.22 | ✅ |
+| Coulomb | -55.167 | -230.82 | -55.17 | ✅ |
+| **Total** | -54.22 | -226.85 | -54.22 | ✅ |
 
 Note: This comparison assumes `pair_modify mix arithmetic` in LAMMPS (GROMACS `comb-rule 2`) and matching 9 Å cutoffs in both `example_lammps_input.lmp` and `md.mdp`. Small differences are expected due to numerical precision and floating-point handling; the total potential energy matches within ~0.1%.
 
@@ -1048,25 +1048,27 @@ settings (energies in kJ/mol):
 | Angle | 1406609.0 | 1406221.1 | 1406609.1 |
 | Dihedral | 765843.1 | 765213.1 | 765843.1 |
 | LJ | -200079.9 | -200256.3 | -200081.3 |
-| Coulomb | -3346305.0 | -3340332.0 | -3345974.0 |
-| **Total** | **-415457.0** | **-410767.0 (1.13%)** | **-415125.7 (0.08%)** |
+| Coulomb | -3346305.0 | -3340661.5 | -3346304.8 |
+| **Total** | **-415457.0** | **-411096.5 (1.05%)** | **-415456.6 (0.0001%)** |
 | RMS force difference | | 0.05% | 0.004% |
 
-The two engines evaluate the same model. The energy differences come from:
+The two engines evaluate the same model. Energy differences can still come from:
 
-- **Mixed precision (most of the 1.13%).** The default GROMACS build sums up to 1.5 million
+- **Mixed precision (the 1.05%).** The default GROMACS build sums up to 1.5 million
   terms per energy type in single precision. Large terms of opposite sign also nearly
   cancel, so the relative difference of the total looks large. Forces are much less affected.
-- **The AMBER 1-4 factor (the remaining 0.08%).** LAMMPS uses exactly 5/6, while the `amber`
-  profile writes the customary GROMACS value 0.8333. With 5/6 and double precision, the
-  totals are -415456.99 (LAMMPS) and -415456.90 (GROMACS).
+- **The AMBER 1-4 factor.** LAMMPS `special_bonds amber` uses exactly 5/6, and since version
+  0.3.0 the `amber` profile writes 0.8333333. The customary GROMACS value 0.8333, written by
+  earlier versions, gives a 0.08% (331 kJ/mol) difference for this network. If your script
+  sets `coul 0.0 0.0 0.8333` explicitly, use `--pairs-funct 2 --pairs-fudge-qq 0.8333` to
+  reproduce it exactly; the difference is otherwise 0.004% of the 1-4 Coulomb energy.
 - **Run settings.** The PVA-GLU repository also reports a 2.8% difference. In that comparison
   the engines used different potential modifiers, dispersion-correction conventions and
   long-range settings.
 
 Compare energies only at matched settings, and use double precision for large systems.
 To reproduce, download `energy_equivalence/pilot_artifacts_n21_r2/data.same_gro_coordinates.gz`
-from that repository (commit `9d7d3d9`) and run the following, with `gmx_d` for double precision:
+from that repository (commit `f5da24b`) and run the following, with `gmx_d` for double precision:
 
 ```bash
 LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx python3 tests/pva_glu_comparison.py data.same_gro_coordinates.gz

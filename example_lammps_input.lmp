@@ -15,7 +15,7 @@ pair_modify     mix arithmetic tail no
 bond_style      harmonic
 angle_style      harmonic
 dihedral_style    fourier
-special_bonds lj 0.0 0.0 0.5 coul 0.0 0.0 0.8333
+special_bonds amber
 read_data multi_ethanol_data.lammps
 
 

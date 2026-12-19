@@ -116,7 +116,8 @@ ANGLE_OFFSET_WARNING = 0.01  # kJ/mol for the whole system
 # Nonbonded compatibility profiles. The remaining parameters still come from
 # the LAMMPS data file; these values control the generated GROMACS defaults.
 FORCEFIELD_PROFILES = {
-    "amber": (1, 2, "yes", 0.5, 0.8333),
+    # LAMMPS special_bonds amber uses 5/6; the usual 0.8333 changes the 1-4 energy by 0.004%.
+    "amber": (1, 2, "yes", 0.5, 0.8333333),
     "glycam": (1, 2, "yes", 1.0, 1.0),
     "opls": (1, 3, "yes", 0.5, 0.5),
     # OPLS-UA peptides scale 1-4 LJ by 1/8 and Coulomb by 1/2 (Tinker oplsua.prm:

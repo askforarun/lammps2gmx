@@ -21,7 +21,7 @@
 \begin{document}
 
 \begin{abstract}
-Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. This work presents \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, which can be checked against the LAMMPS input script, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, CVFF-INTERFACE silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.40\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.027\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. For a 347,550-atom poly(vinyl alcohol)--glutaraldehyde network, forces differ by 0.05\% in mixed precision and 0.004\% in double precision; the energy differs by 1.1\% and 0.08\%, owing to mixed-precision summation and the rounded AMBER 1--4 factor, respectively. The comparisons use single configurations and do not test dynamics.
+Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. This work presents \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, which can be checked against the LAMMPS input script, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, CVFF-INTERFACE silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.40\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.027\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. For a 347,550-atom poly(vinyl alcohol)--glutaraldehyde network, forces differ by 0.05\% in mixed precision and 0.004\% in double precision; the energy differs by 1.0\% because of mixed-precision summation, and by 0.0001\% in double precision. The comparisons use single configurations and do not test dynamics.
 \end{abstract}
 
 \section{Introduction}
@@ -76,7 +76,7 @@ The mixing rule and 1--4 factors are set in the LAMMPS input script, not in the 
 \toprule
 Profile & Combination rule & \texttt{comb-rule} & \texttt{fudgeLJ} & \texttt{fudgeQQ} \\
 \midrule
-\texttt{amber} & arithmetic & 2 & 0.5 & 0.8333 \\
+\texttt{amber} & arithmetic & 2 & 0.5 & 0.8333333 \\
 \texttt{glycam} & arithmetic & 2 & 1.0 & 1.0 \\
 \texttt{opls} & geometric & 3 & 0.5 & 0.5 \\
 \texttt{oplsua} & geometric & 3 & 0.125 & 0.5 \\
@@ -143,8 +143,8 @@ MOF-5 / UFF & 25741.5 & 25736.7 & $-4.9$ & $-0.019$\% \\
 MOF-5 / UFF, distorted & 44204.9 & 44217.0 & $+12.0$ & $+0.027$\% \\
 Silica Q4 / CVFF-INTERFACE & $-4937723.8$ & $-4937203.5$ & $+520.3$ & $+0.011$\% \\
 Cellulose I$\beta$ / GLYCAM06j-1 & 56618.3 & 56616.2 & $-2.1$ & $-0.004$\% \\
-PVA--GLU / AMBER, mixed & $-415457.0$ & $-410767.0$ & $+4690.0$ & $+1.129$\% \\
-PVA--GLU / AMBER, double & $-415457.0$ & $-415125.7$ & $+331.3$ & $+0.080$\% \\
+PVA--GLU / AMBER, mixed & $-415457.0$ & $-411096.5$ & $+4360.5$ & $+1.050$\% \\
+PVA--GLU / AMBER, double & $-415457.0$ & $-415456.6$ & $+0.4$ & $+0.0001$\% \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -168,15 +168,17 @@ Silica Q4 & L & $146726.4$ & $225499.1$ & 0 & 0 & $-51704.4$ & $-5258244.7$ \\
 Cellulose & L & $13267.6$ & $2182.3$ & $3063.9$ & 0 & $-577.0$ & $38681.6$ \\
  & G & $13267.8$ & $2182.3$ & $3063.9$ & 0 & $-577.1$ & $38679.3$ \\
 PVA--GLU & L & $958475.7$ & $1406609.0$ & $765843.1$ & 0 & $-200079.9$ & $-3346305.0$ \\
- & G, mixed & $958387.3$ & $1406221.1$ & $765213.1$ & 0 & $-200256.3$ & $-3340332.0$ \\
- & G, double & $958477.5$ & $1406609.1$ & $765843.1$ & 0 & $-200081.3$ & $-3345974.0$ \\
+ & G, mixed & $958387.3$ & $1406221.1$ & $765213.1$ & 0 & $-200256.3$ & $-3340661.5$ \\
+ & G, double & $958477.5$ & $1406609.1$ & $765843.1$ & 0 & $-200081.3$ & $-3346304.8$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 The silica residual reflects mixed-precision summation. Its 1--4 and short-range Coulomb sums, about $-1.2\times10^{7}$ and $+6.7\times10^{6}$~\kj, largely cancel, and the GROMACS total varies with thread count. This fixture therefore cannot resolve differences below about 0.01\%. Coordinate rounding changes the total by less than 40~\kj. With double-precision GROMACS and identical coordinates, the silica totals agree to 0.01~\kj.
 
-The PVA--GLU network shows the same effect more strongly. In mixed precision the total differs by 1.1\%. The bonded terms are sums of up to 1.5 million contributions, and evaluating them from the converted topology in double precision reproduces LAMMPS to within 2~\kj, whereas accumulating the same values in single precision reproduces most of the GROMACS deviation. The total is also much smaller than its largest terms, which increases the relative difference, and it changes to $-416403$~\kj{} on eight threads. In double precision the difference falls to 331~\kj{} (0.08\%), almost all of it Coulomb. This remainder arises because the \code{amber} profile writes the customary \code{fudgeQQ} value of 0.8333, whereas LAMMPS uses $5/6$. With $5/6$ in the topology, the totals are $-415456.99$ (LAMMPS) and $-415456.90$~\kj{} (GROMACS). The two engines therefore evaluate the same model, and the differences come from numerical precision and the rounded factor, not from the converted parameters.
+The PVA--GLU network shows the same effect more strongly. In mixed precision the total differs by 1.0\%. The bonded terms are sums of up to 1.5 million contributions, and evaluating them from the converted topology in double precision reproduces LAMMPS to within 2~\kj, whereas accumulating the same values in single precision reproduces most of the GROMACS deviation. The total is also much smaller than its largest terms, which increases the relative difference, and it varies with the number of threads. In double precision the totals are $-415456.99$ (LAMMPS) and $-415456.57$~\kj{} (GROMACS), so the two engines evaluate the same model.
+
+This test also showed that the precision of the AMBER 1--4 Coulomb factor matters for large systems. LAMMPS uses $5/6$ for \code{special\_bonds amber}, whereas GROMACS topologies customarily contain 0.8333. Earlier versions of the converter wrote 0.8333, which changes the energy of this network by 331~\kj{} (0.08\%); version 0.3.0 writes 0.8333333.
 
 Run settings matter as well. An earlier comparison distributed with the dataset gives a 2.8\% difference for the same coordinates, but there the engines used different potential modifiers, dispersion-correction conventions, and long-range settings. Energies should be compared only at matched settings, and for systems of this size preferably in double precision.
 
@@ -317,7 +319,7 @@ These results apply to the stated commits and inputs.
 
 \section{Conclusions}
 
-\code{lammps2gmx} reproduced LAMMPS energies to 0.03\% or better for the MOF-5, silica, and cellulose fixtures and RMS forces to 0.4\% or better, including for a distorted UFF structure that tests the improper approximation. For a 347,550-atom polymer network, forces agreed to 0.05\%; the larger energy difference was traced to mixed-precision summation and the rounded AMBER 1--4 factor, and the totals agreed to 0.1~\kj{} when both were removed. Comparing other converters with LAMMPS showed that errors in prefactors and 1--4 conventions can pass \code{gmx grompp} without stopping it. Comparing energy terms and forces on a representative, preferably distorted, configuration is therefore advisable whichever converter is used.
+\code{lammps2gmx} reproduced LAMMPS energies to 0.03\% or better for the MOF-5, silica, and cellulose fixtures and RMS forces to 0.4\% or better, including for a distorted UFF structure that tests the improper approximation. For a 347,550-atom polymer network, forces agreed to 0.05\%; the 1.0\% energy difference was traced to mixed-precision summation, and the totals agreed to 0.0001\% in double precision. Comparing other converters with LAMMPS showed that errors in prefactors and 1--4 conventions can pass \code{gmx grompp} without stopping it. Comparing energy terms and forces on a representative, preferably distorted, configuration is therefore advisable whichever converter is used.
 
 \section*{Data and Software Availability}
 

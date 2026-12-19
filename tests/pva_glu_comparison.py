@@ -2,7 +2,7 @@
 """Compare LAMMPS and GROMACS for a 347,550-atom PVA-GLU network.
 
 The data file is not part of this repository. Download it from
-https://github.com/askforarun/PVA-GLU-network-validation (commit 9d7d3d9):
+https://github.com/askforarun/PVA-GLU-network-validation (commit f5da24b):
 energy_equivalence/pilot_artifacts_n21_r2/data.same_gro_coordinates.gz
 
     LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx \\

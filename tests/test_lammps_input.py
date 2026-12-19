@@ -58,6 +58,12 @@ class LammpsInputTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.factors(text), expected)
 
+    def test_amber_profile_matches_the_lammps_factors(self):
+        settings = self.read(HEAD + "special_bonds amber\n")
+        profile = lammps2gmx.forcefield_profile_defaults("amber")
+        self.assertEqual(profile[3], settings["special_lj"][2])
+        self.assertAlmostEqual(profile[4], settings["special_coul"][2], places=7)
+
     def test_missing_or_reset_special_bonds_warns_but_explicit_zero_does_not(self):
         ethanol = engine_validation.ETHANOL_AMBER
         no_command = self.root / "in.none"
