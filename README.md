@@ -1000,6 +1000,8 @@ Both runs used 1-2 and 1-3 exclusions and full 1-4 interactions.
 | Silica Q4 / CVFF-INTERFACE | -4937723.8 kJ/mol | -4937203.5 kJ/mol | +520.3 kJ/mol | +0.011% |
 | Cellulose I-beta / GLYCAM06j-1 | 56618.3 kJ/mol | 56616.2 kJ/mol | -2.1 kJ/mol | -0.004% |
 
+A much larger system is covered in [Large Polymer Network](#large-polymer-network-pva-glu).
+
 The silica fixture uses geometric LJ mixing and full 1-4 interactions. The
 CVFF-INTERFACE source file specifies geometric mixing, but does not document a
 `special_bonds` 1-4 factor. The [Discover forcefield documentation](https://www.uoxray.uoregon.edu/local/manuals/biosym/discovery/Btcl/Commands/forcefield.html)
@@ -1028,7 +1030,47 @@ from the harmonic improper approximation; its largest component error is
 - **Silica:** the difference is mixed-precision summation, not the topology.
   The 1-4 (-1.2e7 kJ/mol) and short-range (+6.7e6 kJ/mol) Coulomb sums largely
   cancel, and the GROMACS total changes with thread count. Coordinate rounding changes it by
-  less than 40 kJ/mol. The LJ terms agree to 0.002%.
+  less than 40 kJ/mol. The LJ terms agree to 0.002%. With double-precision GROMACS
+  and identical coordinates, the totals agree to 0.01 kJ/mol.
+
+### Large Polymer Network (PVA-GLU)
+
+This test uses a crosslinked poly(vinyl alcohol)-glutaraldehyde network with 347,550
+atoms, from a [published study](https://doi.org/10.1021/acs.macromol.6c02082) that used an
+earlier version of this converter. The data file is in the
+[PVA-GLU repository](https://github.com/askforarun/PVA-GLU-network-validation). It was
+converted with the `amber` profile and evaluated at identical coordinates and matched
+settings (energies in kJ/mol):
+
+| Term | LAMMPS | GROMACS, mixed precision | GROMACS, double precision |
+|------|-------:|-------------------------:|--------------------------:|
+| Bond | 958475.7 | 958387.3 | 958477.5 |
+| Angle | 1406609.0 | 1406221.1 | 1406609.1 |
+| Dihedral | 765843.1 | 765213.1 | 765843.1 |
+| LJ | -200079.9 | -200256.3 | -200081.3 |
+| Coulomb | -3346305.0 | -3340332.0 | -3345974.0 |
+| **Total** | **-415457.0** | **-410767.0 (1.13%)** | **-415125.7 (0.08%)** |
+| RMS force difference | | 0.05% | 0.004% |
+
+The two engines evaluate the same model. The energy differences come from:
+
+- **Mixed precision (most of the 1.13%).** The default GROMACS build sums up to 1.5 million
+  terms per energy type in single precision. Large terms of opposite sign also nearly
+  cancel, so the relative difference of the total looks large. Forces are much less affected.
+- **The AMBER 1-4 factor (the remaining 0.08%).** LAMMPS uses exactly 5/6, while the `amber`
+  profile writes the customary GROMACS value 0.8333. With 5/6 and double precision, the
+  totals are -415456.99 (LAMMPS) and -415456.90 (GROMACS).
+- **Run settings.** The PVA-GLU repository also reports a 2.8% difference. In that comparison
+  the engines used different potential modifiers, dispersion-correction conventions and
+  long-range settings.
+
+Compare energies only at matched settings, and use double precision for large systems.
+To reproduce, download `energy_equivalence/pilot_artifacts_n21_r2/data.same_gro_coordinates.gz`
+from that repository (commit `9d7d3d9`) and run the following, with `gmx_d` for double precision:
+
+```bash
+LAMMPS_EXE=/path/to/lmp GMX_EXE=/path/to/gmx python3 tests/pva_glu_comparison.py data.same_gro_coordinates.gz
+```
 
 **OPLS → RB conversion formulas used:**
 ```

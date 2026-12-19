@@ -21,16 +21,16 @@
 \begin{document}
 
 \begin{abstract}
-Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. This work presents \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, which can be checked against the LAMMPS input script, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, CVFF-INTERFACE silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.40\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.027\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. The comparisons use single configurations and do not test dynamics.
+Moving a molecular mechanics model from LAMMPS to GROMACS requires consistent units, bonded functional forms, Lennard-Jones mixing, and 1--4 scaling. An error in any of them can leave a topology that runs but describes a different potential. This work presents \code{lammps2gmx}, an open-source Python tool that converts LAMMPS data files containing force-field coefficients into GROMACS topology and coordinate files, together with scripts that compare the two engines. The user must select a nonbonded profile, which can be checked against the LAMMPS input script, and labeled unsupported styles, tilted boxes, non-\code{real} units, incomplete sections, and ambiguous atomic masses stop the conversion. Energies and forces were compared for UFF MOF-5, CVFF-INTERFACE silica, and periodic GLYCAM cellulose. Single-point energies differ by 0.019\%, 0.011\%, and 0.004\%, and root-mean-square (RMS) force differences are 0.01\%, 0.40\%, and 0.01\% of the RMS force. For a randomly distorted MOF-5 structure, the energy differs by 0.027\% and the forces by 0.10\%, which reflects the harmonic approximation used for UFF impropers. Comparisons with two existing converters, using energies for InterMol and energies and forces for \code{lmp2gro}, identified differences in harmonic-bond and Fourier-angle constants and in 1--4 interactions. For a 347,550-atom poly(vinyl alcohol)--glutaraldehyde network, forces differ by 0.05\% in mixed precision and 0.004\% in double precision; the energy differs by 1.1\% and 0.08\%, owing to mixed-precision summation and the rounded AMBER 1--4 factor, respectively. The comparisons use single configurations and do not test dynamics.
 \end{abstract}
 
 \section{Introduction}
 
 LAMMPS\cite{Thompson2022} and GROMACS\cite{Abraham2015} are widely used molecular dynamics engines with different strengths. Materials models are often parameterized for LAMMPS, whereas GROMACS offers fast biomolecular kernels and an extensive set of analysis and free-energy tools. Reusing a LAMMPS model in GROMACS avoids repeating the parameterization, but the engines describe the same physics differently. LAMMPS divides a model between a data file and an input script, uses different prefactors for harmonic terms, and offers functional forms with no direct GROMACS equivalent. The SAMPL5 engine comparison showed how strongly energy agreement depends on matching such choices.\cite{Shirts2017}
 
-Several tools address parts of this problem. InterMol converts between multiple engines, including LAMMPS and GROMACS.\cite{InterMolSoftware,Shirts2017} GRO2LAM converts GROMACS topologies to LAMMPS.\cite{GRO2LAM2019} The \code{lmp2gro} program converts LAMMPS data files to GROMACS, with an emphasis on periodic materials.\cite{Lmp2gro2026} \code{lammps2gmx} works in the same direction as \code{lmp2gro}. Its aims are to make the nonbonded conventions an explicit user choice, to stop on inputs known to be unsupported, and to supply energy and force comparisons that users can rerun.
+Several tools address parts of this problem. InterMol converts between multiple engines, including LAMMPS and GROMACS.\cite{InterMolSoftware,Shirts2017} GRO2LAM converts GROMACS topologies to LAMMPS.\cite{GRO2LAM2019} The \code{lmp2gro} program converts LAMMPS data files to GROMACS, with an emphasis on periodic materials.\cite{Lmp2gro2026} \code{lammps2gmx} works in the same direction as \code{lmp2gro}. Its aims are to make the nonbonded conventions an explicit user choice, to stop on inputs known to be unsupported, and to supply energy and force comparisons that users can rerun. An earlier version, named \code{lammps\_to\_gro}, was used to convert crosslinked poly(vinyl alcohol)--glutaraldehyde networks in a published simulation study by the author.\cite{SridharPVAGLU2026}
 
-This paper describes the conversion and tests it on a metal--organic framework, a silica surface, and a cellulose crystal. It also compares energies from InterMol, and energies and forces from \code{lmp2gro}, with LAMMPS.
+This paper describes the conversion and tests it on a metal--organic framework, a silica surface, a cellulose crystal, and a crosslinked polymer network. It also compares energies from InterMol, and energies and forces from \code{lmp2gro}, with LAMMPS.
 
 \section{Methods}
 
@@ -115,6 +115,8 @@ UFF Fourier impropers, $E=K(1-\cos\omega)$, are converted to a GROMACS harmonic 
 
 The MOF-5 (3392 atoms) and silica Q4 (14,112 atoms) data files come from \code{lmp2gro}.\cite{Lmp2gro2026} The cellulose I$\beta$ file (2016 atoms) comes from CelluloseForge, a related project by the author.\cite{SridharCelluloseForge2026} The relaxed MOF-5 structure is nearly planar at its improper centers, so a second structure with random displacements of up to 0.05~\AA{} per axis was used to test that term.
 
+A crosslinked poly(vinyl alcohol)--glutaraldehyde (PVA--GLU) network from the author's published study\cite{SridharPVAGLU2026} was used to test a much larger system. It has 347,550 atoms in 2100 PVA strands and 1050 junctions (21 repeat units per strand, replica 2), and its data file is available separately.\cite{PVAGLUDataset2026} It was converted with the \code{amber} profile and evaluated with \code{special\_bonds amber}, arithmetic mixing, a 10~\AA{} cutoff, and the same unshifted potentials and long-range settings as silica, without a dispersion correction. Its coordinates were rounded to the output precision for both engines. Because summation error grows with system size, it was also evaluated with a double-precision build of GROMACS 2025.4.
+
 Each fixture was converted, accepted by \code{gmx grompp}, and evaluated with a zero-step run in LAMMPS 22 Jul 2025 and GROMACS 2024.2. GROMACS ran in mixed precision on one CPU thread. Both engines used the same Lennard-Jones mixing, cutoffs, unshifted potentials, and 1--4 factors. The lmp2gro repository does not include a LAMMPS input script for MOF-5, so a factor of one was used for that comparison following the \code{cif2lammps} convention that generated the data file. The CelluloseForge fixture also uses a factor of one. The CVFF-INTERFACE source file specifies geometric mixing, whereas the upstream \code{in.replicate} script uses arithmetic mixing only while replicating the cell; the silica comparison follows the CVFF source file. Discover documentation describes 1--4 scaling as an AMBER-specific control,\cite{DiscoverCVFFDocs} but the CVFF source does not state a \code{special\_bonds} setting. Full 1--4 interactions were therefore used as the CVFF/Discover-compatible convention and checked against the force comparison: the RMS force on this structure is 24.6~\forceunit{} with 1--4 interactions and 508~\forceunit{} without them. The \code{lmp2gro} script that produced the silica fixture has no \code{special\_bonds} command, for which LAMMPS omits 1--4 interactions, but it only replicates the cell and runs no simulation, so it does not indicate the intended setting. MOF-5 used a 12~\AA{} cutoff and has no charges. Silica and cellulose used 10~\AA{} cutoffs with particle--particle particle--mesh electrostatics in LAMMPS and particle-mesh Ewald in GROMACS.
 
 Energies were computed from the converter's normal output, whose coordinates are rounded to 0.001~\AA. For forces, the LAMMPS coordinates were first rounded to the same precision so that both engines evaluated identical positions.
@@ -125,11 +127,12 @@ InterMol was tested on the cellulose, MOF-5, silica, ethanol, and benzene inputs
 
 \subsection{Energies}
 
-Total energies agree to 0.03\% or better (Table~\ref{tab:validation}); Table~\ref{tab:terms} gives the individual terms. The MOF-5 residual comes mainly from coordinate rounding: with unrounded coordinates, which the validation script also evaluates, GROMACS gives 25741.7~\kj. In the distorted structure, the improper energy differs by 1.8\%, which reflects the small-angle approximation and the unequal bond lengths created by the displacements.
+For MOF-5, silica, and cellulose, total energies agree to 0.03\% or better (Table~\ref{tab:validation}); the PVA--GLU network is discussed separately below. Table~\ref{tab:terms} gives the individual terms. The MOF-5 residual comes mainly from coordinate rounding: with unrounded coordinates, which the validation script also evaluates, GROMACS gives 25741.7~\kj. In the distorted structure, the improper energy differs by 1.8\%, which reflects the small-angle approximation and the unequal bond lengths created by the displacements.
 
 \begin{table}
 \caption{Cross-engine single-point energy comparisons.  Energies are in
-\kj.}
+\kj. For PVA--GLU, \emph{mixed} and \emph{double} give the GROMACS precision;
+all other rows use mixed precision.}
 \label{tab:validation}
 \centering\small
 \begin{tabular}{lrrr r}
@@ -140,6 +143,8 @@ MOF-5 / UFF & 25741.5 & 25736.7 & $-4.9$ & $-0.019$\% \\
 MOF-5 / UFF, distorted & 44204.9 & 44217.0 & $+12.0$ & $+0.027$\% \\
 Silica Q4 / CVFF-INTERFACE & $-4937723.8$ & $-4937203.5$ & $+520.3$ & $+0.011$\% \\
 Cellulose I$\beta$ / GLYCAM06j-1 & 56618.3 & 56616.2 & $-2.1$ & $-0.004$\% \\
+PVA--GLU / AMBER, mixed & $-415457.0$ & $-410767.0$ & $+4690.0$ & $+1.129$\% \\
+PVA--GLU / AMBER, double & $-415457.0$ & $-415125.7$ & $+331.3$ & $+0.080$\% \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -148,7 +153,8 @@ Cellulose I$\beta$ / GLYCAM06j-1 & 56618.3 & 56616.2 & $-2.1$ & $-0.004$\% \\
 \caption{Energy terms for the comparisons in Table~\ref{tab:validation}, in
 \kj.  Each pair of rows gives LAMMPS (L) and GROMACS (G).}
 \label{tab:terms}
-\centering\small
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
 \begin{tabular}{llrrrrrr}
 \toprule
 Fixture & & Bond & Angle & Dihedral & Improper & LJ & Coulomb \\
@@ -161,11 +167,18 @@ Silica Q4 & L & $146726.4$ & $225499.1$ & 0 & 0 & $-51704.4$ & $-5258244.7$ \\
  & G & $146742.8$ & $225488.6$ & 0 & 0 & $-51704.9$ & $-5257730.4$ \\
 Cellulose & L & $13267.6$ & $2182.3$ & $3063.9$ & 0 & $-577.0$ & $38681.6$ \\
  & G & $13267.8$ & $2182.3$ & $3063.9$ & 0 & $-577.1$ & $38679.3$ \\
+PVA--GLU & L & $958475.7$ & $1406609.0$ & $765843.1$ & 0 & $-200079.9$ & $-3346305.0$ \\
+ & G, mixed & $958387.3$ & $1406221.1$ & $765213.1$ & 0 & $-200256.3$ & $-3340332.0$ \\
+ & G, double & $958477.5$ & $1406609.1$ & $765843.1$ & 0 & $-200081.3$ & $-3345974.0$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-The silica residual reflects mixed-precision summation. Its 1--4 and short-range Coulomb sums, about $-1.2\times10^{7}$ and $+6.7\times10^{6}$~\kj, largely cancel, and the GROMACS total varies with thread count. This fixture therefore cannot resolve differences below about 0.01\%. Coordinate rounding changes the total by less than 40~\kj.
+The silica residual reflects mixed-precision summation. Its 1--4 and short-range Coulomb sums, about $-1.2\times10^{7}$ and $+6.7\times10^{6}$~\kj, largely cancel, and the GROMACS total varies with thread count. This fixture therefore cannot resolve differences below about 0.01\%. Coordinate rounding changes the total by less than 40~\kj. With double-precision GROMACS and identical coordinates, the silica totals agree to 0.01~\kj.
+
+The PVA--GLU network shows the same effect more strongly. In mixed precision the total differs by 1.1\%. The bonded terms are sums of up to 1.5 million contributions, and evaluating them from the converted topology in double precision reproduces LAMMPS to within 2~\kj, whereas accumulating the same values in single precision reproduces most of the GROMACS deviation. The total is also much smaller than its largest terms, which increases the relative difference, and it changes to $-416403$~\kj{} on eight threads. In double precision the difference falls to 331~\kj{} (0.08\%), almost all of it Coulomb. This remainder arises because the \code{amber} profile writes the customary \code{fudgeQQ} value of 0.8333, whereas LAMMPS uses $5/6$. With $5/6$ in the topology, the totals are $-415456.99$ (LAMMPS) and $-415456.90$~\kj{} (GROMACS). The two engines therefore evaluate the same model, and the differences come from numerical precision and the rounded factor, not from the converted parameters.
+
+Run settings matter as well. An earlier comparison distributed with the dataset gives a 2.8\% difference for the same coordinates, but there the engines used different potential modifiers, dispersion-correction conventions, and long-range settings. Energies should be compared only at matched settings, and for systems of this size preferably in double precision.
 
 \subsection{Forces}
 
@@ -187,6 +200,8 @@ MOF-5 / UFF & 687.4 & 0.06 & 0.01\% & 0.4 \\
 MOF-5 / UFF, distorted & 2096.3 & 2.1 & 0.10\% & 34.1 \\
 Silica Q4 / CVFF-INTERFACE & 24.6 & 0.10 & 0.40\% & 0.9 \\
 Cellulose I$\beta$ / GLYCAM06j-1 & 1476.3 & 0.22 & 0.01\% & 1.1 \\
+PVA--GLU / AMBER, mixed & 1166.0 & 0.57 & 0.05\% & 4.3 \\
+PVA--GLU / AMBER, double & 1166.0 & 0.05 & 0.004\% & 1.7 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -302,7 +317,7 @@ These results apply to the stated commits and inputs.
 
 \section{Conclusions}
 
-\code{lammps2gmx} reproduced LAMMPS energies to 0.03\% or better for the MOF-5, silica, and cellulose fixtures and RMS forces to 0.4\% or better, including for a distorted UFF structure that tests the improper approximation. Comparing other converters with LAMMPS showed that errors in prefactors and 1--4 conventions can pass \code{gmx grompp} without stopping it. Comparing energy terms and forces on a representative, preferably distorted, configuration is therefore advisable whichever converter is used.
+\code{lammps2gmx} reproduced LAMMPS energies to 0.03\% or better for the MOF-5, silica, and cellulose fixtures and RMS forces to 0.4\% or better, including for a distorted UFF structure that tests the improper approximation. For a 347,550-atom polymer network, forces agreed to 0.05\%; the larger energy difference was traced to mixed-precision summation and the rounded AMBER 1--4 factor, and the totals agreed to 0.1~\kj{} when both were removed. Comparing other converters with LAMMPS showed that errors in prefactors and 1--4 conventions can pass \code{gmx grompp} without stopping it. Comparing energy terms and forces on a representative, preferably distorted, configuration is therefore advisable whichever converter is used.
 
 \section*{Data and Software Availability}
 
@@ -314,8 +329,10 @@ python3 -m unittest discover -s tests -q
 python3 tests/engine_validation.py
 python3 tests/lmp2gro_comparison.py /path/to/lmp2gro \
     --python /path/to/python
+python3 tests/pva_glu_comparison.py \
+    data.same_gro_coordinates.gz
 \end{verbatim}
-The \code{-{}-python} option names an interpreter with NumPy, SciPy, and pandas, which \code{lmp2gro} requires. Its silica conversion can take over 20~min.
+The \code{-{}-python} option names an interpreter with NumPy, SciPy, and pandas, which \code{lmp2gro} requires. Its silica conversion can take over 20~min. The PVA--GLU script needs the data file from the dataset repository\cite{PVAGLUDataset2026} and, for the double-precision results, a double-precision \code{gmx} executable.
 The engine validation script invokes the conversion API with explicit profiles and does not pass \code{-{}-lammps-input}; the separate input-script tests exercise profile matching and rejection behavior.
 
 \begin{acknowledgement}
